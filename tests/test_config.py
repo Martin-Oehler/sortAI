@@ -140,3 +140,126 @@ class TestLoadDerivedPaths:
         cfg = Config.load(self._write_toml(tmp_path, extra))
         assert cfg.staging_dir == staging
         assert cfg.rejected_dir == rejected
+
+
+# ---------------------------------------------------------------------------
+# Validation — fail fast for the CLI, defer path checks for the tray app
+# ---------------------------------------------------------------------------
+
+def _write_config(tmp_path: Path, *, inbox: str, archive: str, extra: str = "",
+                  model: str = "test-model") -> Path:
+    toml = tmp_path / "config.toml"
+    toml.write_text(
+        f'inbox = {inbox!r}\n'
+        f'archive = {archive!r}\n'
+        f'[lm_studio]\nmodel = {model!r}\n'
+        f'{extra}',
+        encoding="utf-8",
+    )
+    return toml
+
+
+class TestValidate:
+    def test_missing_inbox_is_rejected(self, tmp_path: Path):
+        archive = tmp_path / "archive"
+        archive.mkdir()
+        gone = tmp_path / "nope"
+        toml = _write_config(tmp_path, inbox=str(gone), archive=str(archive))
+
+        with pytest.raises(ValueError) as excinfo:
+            Config.load(toml)
+        assert f"inbox path does not exist: {gone}" in str(excinfo.value)
+
+    def test_missing_archive_is_rejected(self, tmp_path: Path):
+        """The Cryptomator case: the drive is not mounted yet."""
+        inbox = tmp_path / "inbox"
+        inbox.mkdir()
+        gone = tmp_path / "nope"
+        toml = _write_config(tmp_path, inbox=str(inbox), archive=str(gone))
+
+        with pytest.raises(ValueError) as excinfo:
+            Config.load(toml)
+        assert f"archive path does not exist: {gone}" in str(excinfo.value)
+
+    def test_empty_model_is_rejected(self, tmp_path: Path):
+        inbox = tmp_path / "inbox"
+        archive = tmp_path / "archive"
+        inbox.mkdir()
+        archive.mkdir()
+        toml = _write_config(tmp_path, inbox=str(inbox), archive=str(archive), model="")
+
+        with pytest.raises(ValueError, match="lm_studio.model must be set"):
+            Config.load(toml)
+
+    def test_all_errors_are_reported_together(self, tmp_path: Path):
+        toml = _write_config(
+            tmp_path, inbox=str(tmp_path / "a"), archive=str(tmp_path / "b"), model=""
+        )
+        with pytest.raises(ValueError) as excinfo:
+            Config.load(toml)
+        message = str(excinfo.value)
+        assert message.startswith("Configuration errors:")
+        assert message.count("  - ") == 3
+
+    def test_require_paths_false_accepts_a_missing_archive(self, tmp_path: Path):
+        """What the tray app does: load now, wait for the drive afterwards."""
+        inbox = tmp_path / "inbox"
+        inbox.mkdir()
+        gone = tmp_path / "nope"
+        toml = _write_config(tmp_path, inbox=str(inbox), archive=str(gone))
+
+        cfg = Config.load(toml, require_paths=False)
+        assert cfg.archive == gone
+
+    def test_require_paths_false_still_rejects_an_empty_model(self, tmp_path: Path):
+        """A missing model never self-heals, so it stays fatal."""
+        toml = _write_config(
+            tmp_path, inbox=str(tmp_path / "a"), archive=str(tmp_path / "b"), model=""
+        )
+        with pytest.raises(ValueError, match="lm_studio.model must be set"):
+            Config.load(toml, require_paths=False)
+
+    def test_non_positive_wait_interval_is_rejected(self, tmp_path: Path):
+        inbox = tmp_path / "inbox"
+        archive = tmp_path / "archive"
+        inbox.mkdir()
+        archive.mkdir()
+        toml = _write_config(
+            tmp_path, inbox=str(inbox), archive=str(archive),
+            extra="[startup]\nwait_interval = 0\n",
+        )
+        with pytest.raises(ValueError, match="startup.wait_interval must be greater than 0"):
+            Config.load(toml)
+
+
+class TestMissingRequiredPaths:
+    def test_empty_when_both_exist(self, tmp_path: Path):
+        cfg = make_cfg(tmp_path)
+        assert cfg.missing_required_paths() == []
+
+    def test_reports_only_the_archive(self, tmp_path: Path):
+        cfg = make_cfg(tmp_path, archive=tmp_path / "not-mounted")
+        assert cfg.missing_required_paths() == [cfg.archive]
+
+
+class TestStartupConfig:
+    def test_defaults_to_waiting_forever(self, tmp_path: Path):
+        inbox = tmp_path / "inbox"
+        archive = tmp_path / "archive"
+        inbox.mkdir()
+        archive.mkdir()
+        cfg = Config.load(_write_config(tmp_path, inbox=str(inbox), archive=str(archive)))
+        assert cfg.startup.wait_timeout == 0.0
+        assert cfg.startup.wait_interval == 5.0
+
+    def test_overrides_from_toml(self, tmp_path: Path):
+        inbox = tmp_path / "inbox"
+        archive = tmp_path / "archive"
+        inbox.mkdir()
+        archive.mkdir()
+        cfg = Config.load(_write_config(
+            tmp_path, inbox=str(inbox), archive=str(archive),
+            extra="[startup]\nwait_timeout = 120\nwait_interval = 2\n",
+        ))
+        assert cfg.startup.wait_timeout == 120
+        assert cfg.startup.wait_interval == 2

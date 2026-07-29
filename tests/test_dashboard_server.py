@@ -11,7 +11,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from sortai.config import Config
-from sortai.dashboard_server import _run_learning, build_runtime, create_app, create_server
+from sortai.dashboard_server import (
+    _run_learning,
+    _watcher_thread_main,
+    build_runtime,
+    create_app,
+    create_server,
+)
 from sortai.review_store import ReviewItem, ReviewStore, make_review_item
 
 
@@ -430,3 +436,113 @@ class TestCreateServer:
             server.handle_exit(signal.SIGINT, None)
             thread.join(timeout=10)
         assert not thread.is_alive()
+
+
+# ---------------------------------------------------------------------------
+# Watcher supervision — a late or vanishing inbox must not silently blind us
+# ---------------------------------------------------------------------------
+
+class TestWatcherThreadMain:
+    def _run(self, cfg, watcher, stop, timeout: float = 5.0):
+        thread = threading.Thread(
+            target=_watcher_thread_main, args=(cfg, watcher, stop), daemon=True
+        )
+        thread.start()
+        return thread
+
+    def test_waits_for_a_late_inbox_before_watching(self, cfg: Config):
+        """The inbox lives on a cloud-sync path that may appear after startup."""
+        cfg.inbox = cfg.inbox.parent / "late-inbox"
+        cfg.startup.wait_interval = 0.01
+        stop = threading.Event()
+        watching = threading.Event()
+        watcher = MagicMock()
+        watcher.watch.side_effect = lambda: (watching.set(), stop.wait(5))
+
+        thread = self._run(cfg, watcher, stop)
+        try:
+            assert not watching.wait(0.2), "watch() ran before the inbox existed"
+            cfg.inbox.mkdir()
+            assert watching.wait(5), "watch() never started once the inbox appeared"
+        finally:
+            stop.set()
+            thread.join(timeout=5)
+        assert not thread.is_alive()
+
+    def test_gives_up_when_the_inbox_never_appears(self, cfg: Config):
+        cfg.inbox = cfg.inbox.parent / "never"
+        cfg.startup.wait_timeout = 0.05
+        cfg.startup.wait_interval = 0.01
+        stop = threading.Event()
+        watcher = MagicMock()
+
+        thread = self._run(cfg, watcher, stop)
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+        watcher.watch.assert_not_called()
+
+    def test_re_arms_after_a_crash(self, capsys, cfg: Config):
+        """A crash used to kill the thread silently, leaving the dashboard blind."""
+        stop = threading.Event()
+        calls = []
+
+        def crash_twice_then_block():
+            calls.append(1)
+            if len(calls) < 3:
+                raise OSError("inbox went away")
+            stop.wait(5)
+
+        watcher = MagicMock()
+        watcher.watch.side_effect = crash_twice_then_block
+
+        import sortai.dashboard_server as ds
+        with patch.object(ds, "_WATCHER_RESTART_DELAY", 0.01):
+            thread = self._run(cfg, watcher, stop)
+            try:
+                assert _wait_for(lambda: len(calls) >= 3), "watcher was not re-armed"
+            finally:
+                stop.set()
+                thread.join(timeout=5)
+
+        assert not thread.is_alive()
+        err = capsys.readouterr().err
+        assert "inbox watcher crashed" in err
+        assert "re-arming" in err
+
+    def test_stop_event_ends_the_supervisor(self, cfg: Config):
+        stop = threading.Event()
+        watcher = MagicMock()
+        watcher.watch.side_effect = lambda: stop.wait(5)
+
+        thread = self._run(cfg, watcher, stop)
+        assert _wait_for(lambda: watcher.watch.called)
+        stop.set()
+        thread.join(timeout=5)
+        assert not thread.is_alive(), "supervisor ignored the stop event"
+        assert watcher.watch.call_count == 1, "must not re-arm after a requested stop"
+
+    def test_preset_stop_never_starts_watching(self, cfg: Config):
+        stop = threading.Event()
+        stop.set()
+        watcher = MagicMock()
+
+        thread = self._run(cfg, watcher, stop)
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+        watcher.watch.assert_not_called()
+
+
+class TestLifespanWatcherShutdown:
+    def test_supervisor_is_stopped_on_shutdown(self, cfg: Config, store: ReviewStore):
+        watcher = MagicMock()
+        released = threading.Event()
+        watcher.watch.side_effect = lambda: released.wait(10)
+        watcher.stop.side_effect = released.set
+
+        app = create_app(cfg, store, watcher=watcher)
+        with TestClient(app):
+            assert _wait_for(lambda: watcher.watch.called)
+
+        assert watcher.stop.called
+        # Re-arming after a clean shutdown would leave a thread running.
+        assert watcher.watch.call_count == 1

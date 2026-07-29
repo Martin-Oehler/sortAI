@@ -176,6 +176,28 @@ Runs the dashboard as a background app with a tray icon — no console window.
    ```
 3. A sortAI icon appears in the system tray with **Open Dashboard** and **Quit**. It starts at every logon; logs go to `logs\dashboard.log` (rotating, 10 MB × 3). Remove with `deploy\windows\uninstall-autostart.ps1`.
 
+#### Late-mounting drives (Cryptomator, network shares, cloud sync)
+
+If your `archive` or `inbox` is on a drive that mounts *after* logon, the tray icon still appears
+right away — its tooltip reads *"waiting for archive…"* and **Open Dashboard** stays greyed out
+until the drive shows up, at which point the dashboard and inbox watcher start on their own.
+Progress is logged to `logs\dashboard.log`. No startup delay in the shortcut is needed.
+
+By default it waits indefinitely, since an encrypted vault may need a password typed by hand.
+Tune this with the [`[startup]` section](#startup-configuration); if a finite `wait_timeout`
+expires, the icon stays alive and offers **Retry now**.
+
+### Startup configuration
+
+```toml
+[startup]
+wait_timeout = 0   # seconds to wait for inbox/archive; 0 = forever
+wait_interval = 5  # seconds between checks
+```
+
+Used by the tray app only — `sortai sort`, `watch` and `dashboard` still fail immediately with a
+clear error when a configured path is missing.
+
 ### Linux (systemd user service)
 
 1. Edit `deploy/linux/sortai.service` — replace `/home/youruser/sortAI` with your project path.

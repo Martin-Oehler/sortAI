@@ -1,12 +1,25 @@
-"""Tests for sortai.tray — headless helpers (no pystray required)."""
+"""Tests for sortai.tray — headless helpers plus the startup sequence."""
 from __future__ import annotations
 
+import logging
 import socket
+import sys
+import types
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
-from sortai.tray import _port_in_use, parse_args
+from sortai.tray import (
+    _TITLE_RUNNING,
+    _TITLE_UNAVAILABLE,
+    _TITLE_WAITING,
+    _notify,
+    _port_in_use,
+    _resolve_wait,
+    main,
+    parse_args,
+)
 
 
 class TestParseArgs:
@@ -15,6 +28,10 @@ class TestParseArgs:
         assert args.config == Path("config/config.toml")
         assert args.port is None
         assert args.log_file == Path("logs/dashboard.log")
+        assert args.wait_timeout is None
+        assert args.wait_interval is None
+        assert args.no_wait is False
+        assert args.no_message_box is False
 
     def test_overrides(self):
         args = parse_args(
@@ -23,6 +40,61 @@ class TestParseArgs:
         assert args.config == Path("other.toml")
         assert args.port == 9000
         assert args.log_file == Path("x/y.log")
+
+    def test_wait_overrides(self):
+        args = parse_args(["--wait-timeout", "90", "--wait-interval", "2", "--no-message-box"])
+        assert args.wait_timeout == 90.0
+        assert args.wait_interval == 2.0
+        assert args.no_message_box is True
+
+
+def _cfg(wait_timeout: float = 0.0, wait_interval: float = 5.0):
+    from sortai.config import StartupConfig
+
+    return types.SimpleNamespace(
+        startup=StartupConfig(wait_timeout=wait_timeout, wait_interval=wait_interval)
+    )
+
+
+class TestResolveWait:
+    def test_config_zero_means_forever(self):
+        timeout, interval = _resolve_wait(parse_args([]), _cfg())
+        assert timeout is None
+        assert interval == 5.0
+
+    def test_config_values_are_used(self):
+        timeout, interval = _resolve_wait(parse_args([]), _cfg(120, 2))
+        assert (timeout, interval) == (120, 2)
+
+    def test_cli_beats_config(self):
+        args = parse_args(["--wait-timeout", "30", "--wait-interval", "1"])
+        assert _resolve_wait(args, _cfg(120, 2)) == (30.0, 1.0)
+
+    def test_no_wait_checks_once(self):
+        timeout, interval = _resolve_wait(parse_args(["--no-wait"]), _cfg(120, 2))
+        assert timeout == 0.0
+        assert interval == 2
+
+
+class TestNotify:
+    def test_balloons_and_logs(self, caplog):
+        icon = MagicMock()
+        with caplog.at_level(logging.INFO, logger="sortai.tray"):
+            _notify(icon, "drive is late", "sortAI")
+        icon.notify.assert_called_once_with("drive is late", "sortAI")
+        assert "drive is late" in caplog.text
+
+    def test_logs_only_without_an_icon(self, caplog):
+        with caplog.at_level(logging.ERROR, logger="sortai.tray"):
+            _notify(None, "boom", level=logging.ERROR)
+        assert "boom" in caplog.text
+
+    def test_survives_a_failing_notification(self, caplog):
+        icon = MagicMock()
+        icon.notify.side_effect = RuntimeError("no notification support")
+        with caplog.at_level(logging.INFO, logger="sortai.tray"):
+            _notify(icon, "still logged")
+        assert "still logged" in caplog.text
 
 
 class TestPortInUse:
@@ -49,3 +121,274 @@ class TestMakeIcon:
         img = _make_icon()
         assert img.size == (64, 64)
         assert img.mode == "RGBA"
+
+
+# ---------------------------------------------------------------------------
+# main() — the logon startup sequence
+# ---------------------------------------------------------------------------
+
+class _FakeIcon:
+    """Stand-in for pystray.Icon that runs `setup` inline, as pystray does."""
+
+    instances: "list[_FakeIcon]" = []
+
+    def __init__(self, name, image, title, menu=None):
+        self.name = name
+        self.title = title
+        self.menu = menu
+        self.visible = False
+        self.notifications: list[tuple] = []
+        self.setup_called = False
+        self.stopped = False
+        self.menu_updates = 0
+        _FakeIcon.instances.append(self)
+
+    def run(self, setup=None):
+        if setup is not None:
+            self.setup_called = True
+            setup(self)
+
+    def notify(self, message, title=None):
+        self.notifications.append((message, title))
+
+    def update_menu(self):
+        self.menu_updates += 1
+
+    def stop(self):
+        self.stopped = True
+
+
+class _FakeMenuItem:
+    def __init__(self, text, action=None, default=False, enabled=True, visible=True):
+        self.text = text
+        self.action = action
+        self.default = default
+        self._enabled = enabled
+        self._visible = visible
+
+    @property
+    def enabled(self):
+        return self._enabled(self) if callable(self._enabled) else self._enabled
+
+    @property
+    def visible(self):
+        return self._visible(self) if callable(self._visible) else self._visible
+
+
+@pytest.fixture
+def fake_pystray(monkeypatch):
+    """Install a fake pystray module and reset captured icons."""
+    pytest.importorskip("PIL")
+    _FakeIcon.instances = []
+    module = types.ModuleType("pystray")
+    module.Icon = _FakeIcon
+    module.MenuItem = _FakeMenuItem
+    module.Menu = lambda *items: list(items)
+    monkeypatch.setitem(sys.modules, "pystray", module)
+    return module
+
+
+def _free_port() -> int:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    return port
+
+
+def _write_config(tmp_path: Path, archive: Path, inbox: Path) -> Path:
+    toml = tmp_path / "config.toml"
+    toml.write_text(
+        f'inbox = {str(inbox)!r}\n'
+        f'archive = {str(archive)!r}\n'
+        f'log_file = {str(tmp_path / "logs" / "sortai.jsonl")!r}\n'
+        f'[lm_studio]\nmodel = "test-model"\n',
+        encoding="utf-8",
+    )
+    return toml
+
+
+def _menu_item(icon, text):
+    return next(item for item in icon.menu if item.text == text)
+
+
+class TestMainWithMissingArchive:
+    """Regression: a not-yet-mounted archive must not kill the tray at logon."""
+
+    def test_icon_appears_and_dashboard_is_not_started(
+        self, tmp_path, fake_pystray, monkeypatch
+    ):
+        inbox = tmp_path / "inbox"
+        inbox.mkdir()
+        toml = _write_config(tmp_path, archive=tmp_path / "not-mounted", inbox=inbox)
+
+        started = MagicMock()
+        monkeypatch.setattr("sortai.tray._start_server", started)
+        boxes = []
+        monkeypatch.setattr("sortai.tray._message_box", lambda *a, **k: boxes.append(a))
+
+        rc = main([
+            "--config", str(toml),
+            "--log-file", str(tmp_path / "logs" / "dashboard.log"),
+            "--port", str(_free_port()),
+            "--no-wait",
+        ])
+
+        assert rc == 0, "main must not report failure for a late drive"
+        icon = _FakeIcon.instances[-1]
+        assert icon.setup_called, "the tray icon was never brought up"
+        assert icon.visible is True
+        assert icon.title == _TITLE_UNAVAILABLE
+        started.assert_not_called()
+        assert boxes == [], "a modal box at logon has nobody to dismiss it"
+        assert any("not-mounted" in msg for msg, _ in icon.notifications)
+
+    def test_open_dashboard_disabled_and_retry_offered(
+        self, tmp_path, fake_pystray, monkeypatch
+    ):
+        inbox = tmp_path / "inbox"
+        inbox.mkdir()
+        toml = _write_config(tmp_path, archive=tmp_path / "not-mounted", inbox=inbox)
+        monkeypatch.setattr("sortai.tray._start_server", MagicMock())
+
+        main([
+            "--config", str(toml),
+            "--log-file", str(tmp_path / "logs" / "dashboard.log"),
+            "--port", str(_free_port()),
+            "--no-wait",
+        ])
+
+        icon = _FakeIcon.instances[-1]
+        assert _menu_item(icon, "Open Dashboard").enabled is False
+        assert _menu_item(icon, "Retry now").visible is True
+
+    def test_starts_the_dashboard_once_the_archive_appears(
+        self, tmp_path, fake_pystray, monkeypatch
+    ):
+        """The mount finishing mid-wait is the real-world happy path."""
+        inbox = tmp_path / "inbox"
+        inbox.mkdir()
+        archive = tmp_path / "late-archive"
+        toml = _write_config(tmp_path, archive=archive, inbox=inbox)
+
+        server, thread = MagicMock(), MagicMock()
+        thread.is_alive.return_value = False
+        monkeypatch.setattr("sortai.tray._start_server", MagicMock(return_value=(server, thread)))
+
+        # Mount the drive on the first poll.
+        real_wait = __import__("sortai.startup", fromlist=["wait_for_paths"]).wait_for_paths
+
+        def mount_then_wait(paths, **kwargs):
+            archive.mkdir(exist_ok=True)
+            return real_wait(paths, **kwargs)
+
+        monkeypatch.setattr("sortai.startup.wait_for_paths", mount_then_wait)
+
+        rc = main([
+            "--config", str(toml),
+            "--log-file", str(tmp_path / "logs" / "dashboard.log"),
+            "--port", str(_free_port()),
+            "--wait-timeout", "5", "--wait-interval", "0.01",
+        ])
+
+        assert rc == 0
+        icon = _FakeIcon.instances[-1]
+        assert icon.title == _TITLE_RUNNING
+        assert _menu_item(icon, "Open Dashboard").enabled is True
+        assert _menu_item(icon, "Retry now").visible is False
+
+
+class TestMainHappyPath:
+    def test_starts_immediately_when_paths_exist(self, tmp_path, fake_pystray, monkeypatch):
+        inbox = tmp_path / "inbox"
+        archive = tmp_path / "archive"
+        inbox.mkdir()
+        archive.mkdir()
+        toml = _write_config(tmp_path, archive=archive, inbox=inbox)
+
+        server, thread = MagicMock(), MagicMock()
+        thread.is_alive.return_value = False
+        start = MagicMock(return_value=(server, thread))
+        monkeypatch.setattr("sortai.tray._start_server", start)
+
+        rc = main([
+            "--config", str(toml),
+            "--log-file", str(tmp_path / "logs" / "dashboard.log"),
+            "--port", str(_free_port()),
+        ])
+
+        assert rc == 0
+        start.assert_called_once()
+        icon = _FakeIcon.instances[-1]
+        assert icon.title == _TITLE_RUNNING
+        thread.join.assert_called()
+
+    def test_quit_stops_the_server_and_the_icon(self, tmp_path, fake_pystray, monkeypatch):
+        inbox = tmp_path / "inbox"
+        archive = tmp_path / "archive"
+        inbox.mkdir()
+        archive.mkdir()
+        toml = _write_config(tmp_path, archive=archive, inbox=inbox)
+
+        server, thread = MagicMock(), MagicMock()
+        thread.is_alive.return_value = False
+        monkeypatch.setattr("sortai.tray._start_server", MagicMock(return_value=(server, thread)))
+
+        main([
+            "--config", str(toml),
+            "--log-file", str(tmp_path / "logs" / "dashboard.log"),
+            "--port", str(_free_port()),
+        ])
+
+        icon = _FakeIcon.instances[-1]
+        _menu_item(icon, "Quit").action(icon, None)
+        assert icon.stopped is True
+        server.handle_exit.assert_called()
+
+    def test_initial_title_says_waiting(self, tmp_path, fake_pystray, monkeypatch):
+        """Before setup runs, the icon must already exist with a waiting tooltip."""
+        inbox = tmp_path / "inbox"
+        inbox.mkdir()
+        toml = _write_config(tmp_path, archive=tmp_path / "gone", inbox=inbox)
+        monkeypatch.setattr("sortai.tray._start_server", MagicMock())
+
+        titles = []
+        original_init = _FakeIcon.__init__
+
+        def record_init(self, name, image, title, menu=None):
+            titles.append(title)
+            original_init(self, name, image, title, menu)
+
+        monkeypatch.setattr(_FakeIcon, "__init__", record_init)
+        main([
+            "--config", str(toml),
+            "--log-file", str(tmp_path / "logs" / "dashboard.log"),
+            "--port", str(_free_port()),
+            "--no-wait",
+        ])
+        assert titles == [_TITLE_WAITING]
+
+
+class TestMainFatalErrors:
+    def test_broken_config_still_fails_fast(self, tmp_path, fake_pystray, monkeypatch):
+        """A genuinely invalid config is not something waiting can fix."""
+        toml = tmp_path / "config.toml"
+        toml.write_text('inbox = "a"\narchive = "b"\n[lm_studio]\nmodel = ""\n', encoding="utf-8")
+        monkeypatch.setattr("sortai.tray._start_server", MagicMock())
+
+        rc = main([
+            "--config", str(toml),
+            "--log-file", str(tmp_path / "logs" / "dashboard.log"),
+            "--no-message-box",
+        ])
+        assert rc == 1
+        assert _FakeIcon.instances == []
+
+    def test_missing_config_file_fails_fast(self, tmp_path, fake_pystray, monkeypatch):
+        monkeypatch.setattr("sortai.tray._start_server", MagicMock())
+        rc = main([
+            "--config", str(tmp_path / "nope.toml"),
+            "--log-file", str(tmp_path / "logs" / "dashboard.log"),
+            "--no-message-box",
+        ])
+        assert rc == 1

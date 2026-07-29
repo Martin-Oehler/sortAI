@@ -33,6 +33,50 @@ def _log_exception(context: str) -> None:
     traceback.print_exc()
 
 
+# Pause before re-arming a watcher that stopped on its own.
+_WATCHER_RESTART_DELAY = 5.0
+
+
+def _watcher_thread_main(cfg: "Config", watcher, stop: "_threading.Event") -> None:
+    """Own the inbox-watcher thread: wait for a late inbox, log crashes, re-arm.
+
+    ``Watcher.watch()`` raises if the inbox does not exist and returns silently
+    if watchdog's observer dies — either of which used to leave the dashboard up
+    but blind, with nothing in the log to say so. The inbox often lives on a
+    cloud-sync or network path that appears late or drops out, so supervise it.
+    """
+    from sortai.startup import normalize_timeout, wait_for_paths
+
+    while not stop.is_set():
+        missing = wait_for_paths(
+            [cfg.inbox],
+            timeout=normalize_timeout(cfg.startup.wait_timeout),
+            interval=cfg.startup.wait_interval,
+            stop=stop,
+        )
+        if stop.is_set():
+            return
+        if missing:
+            print(
+                f"sortai dashboard: giving up waiting for the inbox: {cfg.inbox}",
+                file=sys.stderr,
+            )
+            return
+
+        try:
+            watcher.watch()
+        except Exception:
+            _log_exception("inbox watcher crashed")
+
+        if stop.is_set():
+            return
+        print(
+            "sortai dashboard: inbox watcher stopped unexpectedly — re-arming",
+            file=sys.stderr,
+        )
+        stop.wait(_WATCHER_RESTART_DELAY)
+
+
 def create_app(
     cfg: "Config",
     store: "ReviewStore",
@@ -51,9 +95,13 @@ def create_app(
         observer = _start_file_watcher(cfg, _broadcast)
 
         watcher_thread = None
+        watcher_stop = threading.Event()
         if watcher is not None:
             watcher_thread = threading.Thread(
-                target=watcher.watch, daemon=True, name="sortai-watcher"
+                target=_watcher_thread_main,
+                args=(cfg, watcher, watcher_stop),
+                daemon=True,
+                name="sortai-watcher",
             )
             watcher_thread.start()
 
@@ -63,6 +111,9 @@ def create_app(
             observer.stop()
             observer.join(timeout=2)
             if watcher is not None:
+                # Set the supervisor's event first: it may be parked in
+                # wait_for_paths or the restart delay rather than in watch().
+                watcher_stop.set()
                 watcher.stop()
                 watcher_thread.join(timeout=5)
 

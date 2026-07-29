@@ -71,6 +71,9 @@ class Watcher:
         """Block until Ctrl-C, processing PDFs as they appear in the inbox."""
         from watchdog.observers import Observer
 
+        # The finally block below sets _stop, so clear it to stay re-runnable —
+        # the dashboard's supervisor re-arms the watcher after a crash.
+        self._stop.clear()
         handler = _PDFHandler(self._on_event)
         observer = Observer()
         observer.schedule(handler, str(self.cfg.inbox), recursive=False)
