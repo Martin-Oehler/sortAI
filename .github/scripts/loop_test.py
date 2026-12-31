@@ -7,9 +7,9 @@ from pathlib import Path
 
 def move_all(inbox, archive):
     for pdf in Path(inbox).glob("*.pdf"):
-        target = Path(archive) / pdf.name.lower()
+        target = Path(archive) / pdf.name
         if target.exists():
-            target.unlink()
+            target = target.with_stem(f"{target.stem}_2")
         shutil.move(pdf, target)
 
 
