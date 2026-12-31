@@ -39,11 +39,16 @@ jobs:
           # The branch itself, not the merge result, so that line numbers match the diff.
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
+      # From the merge result, because an older branch doesn't have the script itself.
+      - name: Get the review script
+        run: |
+          git fetch --quiet origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:.github/scripts/claude_review.py" > "$RUNNER_TEMP/claude_review.py"
       - name: Check the limit of review rounds
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: python3 .github/scripts/claude_review.py check-limit
+        run: python3 "$RUNNER_TEMP/claude_review.py" check-limit
       - name: Collect the diff and earlier findings
         env:
           GH_TOKEN: ${{ github.token }}
@@ -52,8 +57,8 @@ jobs:
         run: |
           mkdir -p .claude-review
           git diff "$BASE_SHA...HEAD" > "$RUNNER_TEMP/plain.diff"
-          python3 .github/scripts/claude_review.py number-diff < "$RUNNER_TEMP/plain.diff" > .claude-review/changes.diff
-          python3 .github/scripts/claude_review.py earlier-findings > .claude-review/earlier-findings.json
+          python3 "$RUNNER_TEMP/claude_review.py" number-diff < "$RUNNER_TEMP/plain.diff" > .claude-review/changes.diff
+          python3 "$RUNNER_TEMP/claude_review.py" earlier-findings > .claude-review/earlier-findings.json
       - name: Review
         id: claude
         uses: anthropics/claude-code-action@v1
@@ -104,7 +109,7 @@ jobs:
       - name: Fail on a serious finding
         env:
           FINDINGS: ${{ steps.claude.outputs.structured_output }}
-        run: python3 .github/scripts/claude_review.py fail-if-serious
+        run: python3 "$RUNNER_TEMP/claude_review.py" fail-if-serious
 
   # Posts the findings and decides the result. Also red when the review didn't finish,
   # so that a missing review never looks like a passed one.
@@ -119,8 +124,6 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
       - name: Post findings and set the result
         env:
           GH_TOKEN: ${{ github.token }}
