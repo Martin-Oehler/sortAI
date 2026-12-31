@@ -1,0 +1,81 @@
+"""Usage: python trial.py CHECKOUT  - sorts made-up PDFs into a made-up vault with the real local model."""
+import json, sys, tempfile, time
+from pathlib import Path
+checkout = Path(sys.argv[1]).resolve(); sys.path.insert(0, str(checkout / "src"))
+import pymupdf
+import sortai.pipeline as P
+from sortai.config import Config, LMStudioConfig
+from sortai.llm_client import LMStudioClient
+assert Path(P.__file__).resolve().is_relative_to(checkout), P.__file__
+def pdf(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    d = pymupdf.open(); d.new_page().insert_textbox((50, 50, 550, 800), text); d.save(path)
+VAULT = {
+ "Bank/Nordbank/Kontoauszuege/2024-01-31_kontoauszug.pdf": "Nordbank Kontoauszug Januar 2024 Girokonto 4711",
+ "Bank/Nordbank/Kontoauszuege/2024-02-29_kontoauszug.pdf": "Nordbank Kontoauszug Februar 2024 Girokonto 4711",
+ "Bank/Nordbank/Vertraege/2019-05-02_kontoeroeffnung.pdf": "Nordbank Vertrag zur Kontoeroeffnung Girokonto 4711",
+ "Bank/Sparfuchs/Depot/2023-12-31_depotauszug.pdf": "Sparfuchs Bank Depotauszug 2023 Depot 99",
+ "Bank/Sparfuchs/Steuer/2023_jahressteuerbescheinigung.pdf": "Sparfuchs Jahressteuerbescheinigung 2023",
+ "Versicherungen/Alba/Haftpflicht/2022-03-01_police.pdf": "Alba Versicherung Privathaftpflicht Police HV-100",
+ "Versicherungen/Alba/Vertrag A/2021-06-01_police.pdf": "Alba Versicherung Hausratversicherung Police Nummer HR-2210 Wohnung Lindenweg 3",
+ "Versicherungen/Alba/Vertrag B/2020-01-01_police.pdf": "Alba Versicherung Rechtsschutz Police Nummer RS-8800",
+ "Versicherungen/Merkur Krankenkasse/Beitraege/2024_beitragsbescheid.pdf": "Merkur Krankenkasse Beitragsbescheid 2024",
+ "Versicherungen/Merkur Krankenkasse/Leistungen/2023_zahnersatz.pdf": "Merkur Krankenkasse Bewilligung Zahnersatz 2023",
+ "Auto/Golf/Versicherung/2023_kfz_police.pdf": "Alba Versicherung Kfz Police Kennzeichen F-AB 123",
+ "Auto/Golf/Werkstatt/2023-08-10_inspektion.pdf": "Autohaus Reiter Rechnung Inspektion Golf F-AB 123",
+ "Auto/Golf/Steuer/2023_kfz_steuer.pdf": "Hauptzollamt Kraftfahrzeugsteuer Bescheid F-AB 123",
+ "Wohnen/Lindenweg 3/Miete/2018_mietvertrag.pdf": "Mietvertrag Lindenweg 3 Vermieter Hausverwaltung Kern",
+ "Wohnen/Lindenweg 3/Nebenkosten/2022_abrechnung.pdf": "Hausverwaltung Kern Nebenkostenabrechnung 2022 Lindenweg 3",
+ "Wohnen/Lindenweg 3/Strom/2023_jahresrechnung.pdf": "Stadtwerke Jahresrechnung Strom 2023 Lindenweg 3",
+ "Wohnen/Ferienwohnung Seeblick/Strom/2023_jahresrechnung.pdf": "Stadtwerke Jahresrechnung Strom 2023 Seestrasse 9 Kundennummer S-77",
+ "Wohnen/Ferienwohnung Seeblick/Grundsteuer/2023_bescheid.pdf": "Gemeinde Grundsteuerbescheid Seestrasse 9",
+ "Steuern/2022/2022_steuerbescheid.pdf": "Finanzamt Einkommensteuerbescheid 2022",
+ "Steuern/2023/2023_belege_spenden.pdf": "Spendenbescheinigung 2023 fuer die Steuererklaerung",
+ "Arbeit/TechSol/Gehalt/2024-01_gehaltsabrechnung.pdf": "TechSol GmbH Gehaltsabrechnung Januar 2024",
+ "Arbeit/TechSol/Vertrag/2020_arbeitsvertrag.pdf": "TechSol GmbH Arbeitsvertrag",
+ "Rechnungen/Telefon/2024-01_funkel.pdf": "Funkel Mobilfunk Rechnung Januar 2024",
+ "Rechnungen/Einkaeufe/2023-11_waschmaschine.pdf": "Elektro Blitz Rechnung Waschmaschine",
+}
+DOCS = [
+ ("Nordbank AG\nKontoauszug Maerz 2024\nGirokonto 4711\nAlter Saldo 1.200,00 EUR, neuer Saldo 1.350,00 EUR", "Bank/Nordbank/Kontoauszuege"),
+ ("Nordbank AG\nAenderung Ihres Kontovertrags zum 01.05.2024\nNeue Bedingungen fuer das Girokonto 4711. Bitte zum Vertrag nehmen.", "Bank/Nordbank/Vertraege"),
+ ("Sparfuchs Bank\nJahressteuerbescheinigung 2024\nKapitalertraege 210,00 EUR", "Bank/Sparfuchs/Steuer"),
+ ("Alba Versicherung\nNachtrag zur Police HR-2210\nDie Versicherungssumme wird zum 01.06.2024 angepasst.", "Versicherungen/Alba/Vertrag A"),
+ ("Alba Versicherung\nBeitragsrechnung 2024 zur Police RS-8800\nBetrag 189,00 EUR", "Versicherungen/Alba/Vertrag B"),
+ ("Alba Versicherung\nBeitragsrechnung 2024\nKraftfahrzeug F-AB 123, Haftpflicht und Teilkasko\nBetrag 412,00 EUR", "Auto/Golf/Versicherung"),
+ ("Merkur Krankenkasse\nBewilligung einer Physiotherapie vom 12.02.2024\nWir uebernehmen die Kosten fuer sechs Termine.", "Versicherungen/Merkur Krankenkasse/Leistungen"),
+ ("Stadtwerke\nJahresrechnung Strom 2024\nKundennummer S-77\nNachzahlung 35,20 EUR", "Wohnen/Ferienwohnung Seeblick/Strom"),
+ ("Hausverwaltung Kern\nAbrechnung der Nebenkosten 2023\nLindenweg 3, 2. OG\nGuthaben 88,10 EUR", "Wohnen/Lindenweg 3/Nebenkosten"),
+ ("Hauptzollamt\nBescheid ueber Kraftfahrzeugsteuer 2024\nKennzeichen F-AB 123\nBetrag 98,00 EUR", "Auto/Golf/Steuer"),
+ ("TechSol GmbH\nGehaltsabrechnung Februar 2024\nAuszahlungsbetrag 2.950,00 EUR", "Arbeit/TechSol/Gehalt"),
+ ("Funkel Mobilfunk\nRechnung Februar 2024\nTarif Flex, Betrag 14,99 EUR", "Rechnungen/Telefon"),
+]
+def main():
+    with tempfile.TemporaryDirectory(prefix="sortai-trial-") as tmp:
+        root = Path(tmp); vault = root / "archive"
+        for name, text in VAULT.items(): pdf(vault / name, text)
+        (root / "in").mkdir()
+        cfg = Config(inbox=root / "in", archive=vault, prompts_dir=checkout / "prompts", log_file=root / "x.jsonl", dry_run=True,
+                     lm_studio=LMStudioConfig(model="google/gemma-4-e4b", model_ttl=300))
+        client = LMStudioClient.from_config(cfg)
+        usage = []
+        create = client._openai.chat.completions.create
+        def spy(**kw):
+            r = create(**kw)
+            if r.usage: usage.append((r.usage.prompt_tokens, r.usage.completion_tokens, r.choices[0].finish_reason))
+            return r
+        client._openai.chat.completions.create = spy
+        ok = 0; times = []
+        for i, (text, want) in enumerate(DOCS):
+            src = root / "in" / f"doc{i}.pdf"; pdf(src, text); usage.clear(); t = time.time()
+            try:
+                folder, name, _, steps = P.Pipeline(cfg, client).run(src); got = folder.relative_to(vault).as_posix()
+            except Exception as e:
+                got, name, steps = f"{type(e).__name__}: {str(e)[:300]}", "-", []
+            times.append(time.time() - t); ok += got == want
+            print(f"{'OK ' if got == want else 'BAD'} doc{i} want={want} got={got} name={name} {times[-1]:.0f}s max_prompt={max((u[0] for u in usage), default=0)} replies={[u[1:] for u in usage]}")
+            for s in steps[1:]: print("     ", s["answer"][:150], "|", s["reasoning"][:200].replace("\n", " "))
+            sys.stdout.flush()
+        get = getattr(client, "loaded_context_length", None)
+        print(f"RESULT {ok}/{len(DOCS)} exact, avg {sum(times)/len(times):.0f}s, loaded context {get() if get else 'n/a'}")
+if __name__ == "__main__": main()
