@@ -9,10 +9,7 @@
 - You are an autonomous coding agent. Perform tests and fully verify all your work by yourself before coming back to me
 - Give me proof of your testing and results
 - Run the automated tests after every change
-- Additionally, you should call the sortai cli by yourself to test your work
-- The tests folder contains everything you need to perform closed-loop testing by yourself:
-  - a config in tests/config/config.toml
-  - an inbox with documents in tests/fixtures/inbox (you might need to restore them from git or move them back from the archive if previous testing moved them already)
-  - a target archive into which documents can be sorted in tests/fixtures/archive
+- Additionally, verify your work end to end with the `verify` skill (`.claude/skills/verify/SKILL.md`). It runs the sortai cli and the dashboard in a throwaway sandbox
+- A production sortAI may be running from this checkout. Never run `sortai` without a sandbox: the default config is the production config, and `tests/config/config.toml` shares `logs/` with production
 - You have a browser integration available to access the dashboard (access to the tool needs to be requested from me)
-- Clean up after yourself: Undo any changes you did to the tests folder and kill processes that you started
+- Clean up after yourself: Undo any changes you did to the tests folder, and stop only the processes that you started
