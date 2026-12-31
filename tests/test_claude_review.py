@@ -62,7 +62,7 @@ def test_comment_falls_back_to_a_changed_file(path, line, target):
     assert f"`{path}`" in result["body"]
 
 
-def test_only_the_owners_own_replies_reach_the_review():
+def test_replies_of_owner_and_agents_are_kept_apart():
     owner = {"login": "owner", "author_association": "OWNER", "in_reply_to_id": 1}
     result = claude_review.earlier_findings(
         [
@@ -75,17 +75,27 @@ def test_only_the_owners_own_replies_reach_the_review():
     )
     assert [f["id"] for f in result] == [1]
     assert result[0]["owner_replies"] == ["Accepted"]
+    assert len(result[0]["agent_replies"]) == 1
+
+
+def status_comment(rounds: int, **overrides) -> dict:
+    return comment(50, f"Status <!-- claude-review-rounds: {rounds} -->", **overrides)
 
 
 @pytest.fixture
 def run_publish(monkeypatch, tmp_path):
-    def run(findings: list[dict] | None) -> tuple[int, list[dict]]:
+    def run(findings: list[dict] | None, rounds: int | None = None) -> tuple[int, list[dict]]:
         posted = []
 
-        def fake_api(path, payload=None):
+        def fake_api(path, payload=None, method="POST"):
             if payload is not None:
-                posted.append(payload)
+                if path.startswith("issues/"):
+                    run.status = (method, path, payload["body"])
+                else:
+                    posted.append(payload)
                 return {}
+            if path.startswith("issues/"):
+                return [] if rounds is None else [status_comment(rounds)]
             return FILES if "/files" in path else [comment(1, f"Problem {claude_review.MARKER}")]
 
         monkeypatch.setattr(claude_review, "gh_api", fake_api)
@@ -121,3 +131,34 @@ def test_made_up_comment_id_is_posted_as_new(run_publish):
 
 def test_fails_when_the_review_did_not_finish(run_publish):
     assert run_publish(None) == (1, [])
+
+
+def test_counts_rounds_with_findings_and_a_clean_review_resets(run_publish):
+    run_publish([finding(severity="minor")])
+    method, path, body = run_publish.status
+    assert (method, path) == ("POST", "issues/7/comments")
+    assert "round 1 of 3" in body and "claude-review-rounds: 1 " in body
+
+    run_publish([finding()], rounds=2)
+    method, path, body = run_publish.status
+    assert (method, path) == ("PATCH", "issues/comments/50")
+    assert "round 3 of 3" in body and "used up" in body
+
+    run_publish([], rounds=2)
+    assert "claude-review-rounds: 0 " in run_publish.status[2]
+
+
+@pytest.mark.parametrize(
+    ("comments", "labels", "code"),
+    [
+        ([], [], 0),
+        ([status_comment(2)], [], 0),
+        ([status_comment(3)], [], 1),
+        ([status_comment(3)], [{"name": claude_review.MORE_ROUNDS_LABEL}], 0),
+        ([status_comment(3, login="stranger")], [], 0),
+    ],
+)
+def test_review_stops_at_the_round_limit(monkeypatch, comments, labels, code):
+    monkeypatch.setattr(claude_review, "gh_api", lambda path: labels if "/labels" in path else comments)
+    monkeypatch.setenv("PR_NUMBER", "7")
+    assert claude_review.check_limit() == code

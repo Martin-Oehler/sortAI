@@ -297,6 +297,8 @@ The tests need no LLM and no existing archive. They also run on every pull reque
 
 Claude reads every pull request and comments on the problems it finds. The **Claude review** check turns red on a serious finding, and also when the review could not finish. It skips drafts and pull requests from forks.
 
+The agent working on the pull request fixes the findings and pushes, which starts the next review. After three reviews in a row with findings, no further review runs until the owner decides how to go on. The label `more-review-rounds` lifts that limit for one pull request.
+
 The review runs on a Claude subscription. It needs a token from `claude setup-token`, saved as the repository secret `CLAUDE_CODE_OAUTH_TOKEN`. The token is valid for one year.
 
 If you disagree with a finding, reply to its comment with the reason, then re-run all jobs of the check. The next review takes your reply into account.
