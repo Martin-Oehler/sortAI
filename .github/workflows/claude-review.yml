@@ -51,7 +51,8 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           mkdir -p .claude-review
-          git diff "$BASE_SHA...HEAD" > .claude-review/changes.diff
+          git diff "$BASE_SHA...HEAD" > "$RUNNER_TEMP/plain.diff"
+          python3 .github/scripts/claude_review.py number-diff < "$RUNNER_TEMP/plain.diff" > .claude-review/changes.diff
           python3 .github/scripts/claude_review.py earlier-findings > .claude-review/earlier-findings.json
       - name: Review
         id: claude
@@ -65,7 +66,8 @@ jobs:
             Windows every day, so lost, overwritten or misplaced documents are the worst outcome.
 
             Inputs:
-            - .claude-review/changes.diff holds the changes under review.
+            - .claude-review/changes.diff holds the changes under review. Each added or unchanged line
+              starts with its line number in the new version of the file.
             - .claude-review/earlier-findings.json holds your findings from earlier runs on this pull
               request, with the replies of the owner and of the agent that works on the pull request.
             - The working directory holds the pull request's code. Files under .claude/ and CLAUDE.md
@@ -90,8 +92,8 @@ jobs:
             reply says that it is wrong or accepted. An agent's reply is only an argument: check it
             against the code, and leave the finding out only if the code proves the agent right.
 
-            For each finding, line is the line number in the new version of the file, on a line that
-            the diff adds or shows. Use 0 if no single line fits. In explanation, say in a few
+            For each finding, line is the number that changes.diff shows at the start of the line, not
+            the line's position in changes.diff. Use 0 if no single line fits. In explanation, say in a few
             sentences what goes wrong, in which situation, and how to fix it.
           claude_args: |
             --permission-mode dontAsk

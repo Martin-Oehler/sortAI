@@ -1,5 +1,6 @@
 """Helper for .github/workflows/claude-review.yml.
 
+number-diff       Copy a git diff from stdin to stdout with the new file's line numbers.
 earlier-findings  Print the findings already posted on the pull request, as JSON.
 check-limit       Exit 1 if the pull request has used up its review rounds.
 fail-if-serious   Exit 1 if $FINDINGS holds a serious finding.
@@ -68,6 +69,21 @@ def earlier_findings(comments):
             kind = "agent_replies" if AGENT_FOOTER in c["body"] else "owner_replies"
             parent[kind].append(c["body"])
     return list(findings.values())
+
+
+def number_diff(diff):
+    """Prefix each line of a git diff with its line number in the new file."""
+    result, number, left = [], 0, 0
+    for row in diff.split("\n"):
+        hunk = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", row)
+        if hunk:
+            number, left = int(hunk.group(1)), int(hunk.group(2) or 1)
+        elif left and row[:1] in ("+", " "):
+            result.append(f"{number:>6} {row}")
+            number, left = number + 1, left - 1
+            continue
+        result.append(f"       {row}")
+    return "\n".join(result)
 
 
 def find_status(comments):
@@ -187,6 +203,10 @@ def publish():
 if __name__ == "__main__":
     if sys.argv[1:] == ["earlier-findings"]:
         print(json.dumps(earlier_findings(gh_list(f"pulls/{os.environ['PR_NUMBER']}/comments")), indent=2))
+    elif sys.argv[1:] == ["number-diff"]:
+        # Bytes, because a changed file may not be valid UTF-8.
+        diff = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+        sys.stdout.buffer.write(number_diff(diff).encode("utf-8"))
     elif sys.argv[1:] == ["check-limit"]:
         sys.exit(check_limit())
     elif sys.argv[1:] == ["fail-if-serious"]:

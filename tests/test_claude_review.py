@@ -45,6 +45,12 @@ def test_commentable_lines_are_the_new_files_lines():
     assert claude_review.commentable_lines(None) == set()
 
 
+def test_number_diff_uses_the_new_files_line_numbers():
+    diff = "--- a/a.py\n+++ b/a.py\n@@ -7,2 +7,2 @@ def f():\n keep\n-old\n+new\n--- a/b.py\n+++ b/b.py\n@@ -0,0 +1 @@\n+only"
+    numbered = [row.split() for row in claude_review.number_diff(diff).split("\n") if row[:6].strip()]
+    assert numbered == [["7", "keep"], ["8", "+new"], ["1", "+only"]]
+
+
 def test_comment_is_inline_when_the_line_is_in_the_diff():
     result = claude_review.build_comment(finding(), FILES, "abc")
     assert (result["path"], result["line"], result["side"]) == ("a.py", 2, "RIGHT")
