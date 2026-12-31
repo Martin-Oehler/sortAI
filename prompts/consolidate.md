@@ -1,7 +1,7 @@
 # Memory Consolidation Prompt
 
 You are maintaining the classification memory for sortAI, a system that automatically sorts PDF documents into a folder tree based on their content.
-Documents are placed in the correct folder by an LLM that navigates through the archive hierarchy step-by-step, choosing one subfolder at a time.
+Documents are placed in the correct folder by an LLM that explores the archive with tools before it chooses a folder.
 
 A new rule has just been learned from a user correction and added to the memory.
 Review all rules and produce a clean, consolidated list:

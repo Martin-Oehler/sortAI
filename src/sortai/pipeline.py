@@ -1,4 +1,4 @@
-"""Three-stage LLM pipeline: summarize → navigate → name."""
+"""Two-stage LLM pipeline: summarize → explore the archive and file."""
 
 from __future__ import annotations
 
@@ -13,15 +13,16 @@ from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.rule import Rule
 
+from sortai.agent import AgentError, FilingAgent
 from sortai.config import Config
-from sortai.folder_navigator import is_leaf, list_children, list_children_with_info
 from sortai.llm_client import LLMResponse, LMStudioClient
 from sortai.pdf_reader import extract_text, render_pages
 from sortai.prompts import load_prompt, render
+from sortai.vault_tools import Vault
 
 
 class ClassificationError(Exception):
-    """Raised when the model determines the document cannot be classified."""
+    """Raised when the document cannot be classified, or the model reaches no decision."""
 
 
 class StageInteraction(TypedDict):
@@ -126,110 +127,56 @@ class Pipeline:
             raise ClassificationError(parsed.get("reason") or "model refused to classify")
         return parsed["summary"].strip(), interactions
 
-    def navigate_to_folder(self, text: str, summary: str, user_hint: str | None = None, images: list[str] | None = None) -> tuple[Path, list[StageInteraction]]:
-        """Stage 2 — walk the archive tree to find the best target folder."""
-        template = load_prompt(self.config.prompts_dir, "navigate")
-        current = self.config.archive
-        step = 0
-        interactions: list[StageInteraction] = []
+    def explore_and_file(
+        self,
+        text: str,
+        summary: str,
+        user_hint: str | None = None,
+        images: list[str] | None = None,
+        source: Path | None = None,
+    ) -> tuple[Path, str, list[StageInteraction]]:
+        """Stage 2 — let the model explore the archive and pick folder and filename.
 
-        if self.config.enable_memory:
+        *source* is the document itself. It is hidden from the model if it already
+        lies in the archive, as it does during validation. Raises ClassificationError
+        if the model does not come to a decision.
+        """
+        cfg = self.config
+        vault = Vault(
+            cfg.archive,
+            description_filename=cfg.folder_description_filename,
+            subfolder_preview_count=cfg.subfolder_preview_count,
+            hidden=(source,) if source else (),
+        )
+        memory = None
+        if cfg.enable_memory:
             from sortai.memory import load_memory_text  # local import avoids cycle
-            memory = load_memory_text(self.config.memory_path)
-        else:
-            memory = None
-        memory_value = memory.strip() if memory and memory.strip() else None
-
-        for _ in range(self.config.max_navigate_depth):
-            children = list_children(current)
-            if not children or is_leaf(current):
-                break
-
-            folder_infos = list_children_with_info(
-                current,
-                self.config.folder_description_filename,
-                self.config.subfolder_preview_count,
-            )
-            listing_lines = []
-            for info in folder_infos:
-                line = f"- {info.name}"
-                if info.subfolders:
-                    line += f" (contains: {', '.join(info.subfolders)})"
-                if info.description:
-                    line += f" — {info.description}"
-                listing_lines.append(line)
-            folder_listing = "\n".join(listing_lines)
-            prompt = render(
-                template,
-                current_folder=str(current),
-                folder_listing=folder_listing,
-                summary=summary,
-                document_text=_document_value(text, images),
-                memory=memory_value,
-                user_hint=user_hint or None,
-            )
-            schema = {
-                "type": "object",
-                "properties": {
-                    "reasoning": {"type": "string"},
-                    "choice": {"type": "string", "enum": children + ["."]},
-                },
-                "required": ["reasoning", "choice"],
-                "additionalProperties": False,
-            }
-            resp = self.client.complete_structured(prompt, schema, images=images)
-            parsed = json.loads(resp.content)
-            choice = parsed["choice"]
-            step += 1
-            interactions.append(StageInteraction(stage="navigate", step=step,
-                prompt=prompt, answer=choice, reasoning=parsed.get("reasoning", "")))
-            if self.verbose:
-                self._log_exchange(f"Stage 2 — Navigate (step {step})", prompt, choice,
-                    reasoning=parsed.get("reasoning", ""))
-
-            if choice == ".":
-                break
-
-            current = current / choice
-
-        return current, interactions
-
-    def choose_filename(self, text: str, summary: str, target: Path, user_hint: str | None = None, images: list[str] | None = None) -> tuple[str, list[StageInteraction]]:
-        """Stage 3 — pick a sanitised filename (with .pdf extension)."""
-        existing = sorted(p.name for p in target.iterdir() if p.is_file()) if target.exists() else []
-        existing_files = "\n".join(f"- {f}" for f in existing[:20]) or "(none)"
-
-        template = load_prompt(self.config.prompts_dir, "name_file")
+            memory = (load_memory_text(cfg.memory_path) or "").strip()
         prompt = render(
-            template,
-            target_folder=str(target),
-            existing_files=existing_files,
+            load_prompt(cfg.prompts_dir, "agent"),
+            folder_listing=vault.list_folder("."),
             summary=summary,
             document_text=_document_value(text, images),
+            memory=f"Rules learned from earlier corrections (apply them when relevant):\n\n{memory}" if memory else None,
             user_hint=user_hint or None,
         )
-        schema = {
-            "type": "object",
-            "properties": {
-                "reasoning": {"type": "string"},
-                "filename": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$"},
-            },
-            "required": ["reasoning", "filename"],
-            "additionalProperties": False,
-        }
-        resp = self.client.complete_structured(prompt, schema, images=images)
-        parsed = json.loads(resp.content)
-        raw = parsed["filename"]
-        result = _sanitize_filename(raw)
-        interactions = [StageInteraction(stage="choose_filename", step=1,
-            prompt=prompt, answer=raw, reasoning=parsed.get("reasoning", ""))]
+        try:
+            result = FilingAgent(self.client, vault, cfg.max_agent_turns).run(prompt, images)
+        except AgentError as exc:
+            raise ClassificationError(str(exc)) from exc
+        interactions = [
+            StageInteraction(stage="explore", step=i, prompt=s.seen, answer=s.action, reasoning=s.reasoning)
+            for i, s in enumerate(result.steps, 1)
+        ]
         if self.verbose:
-            self._log_exchange("Stage 3 — Name file", prompt, raw,
-                reasoning=parsed.get("reasoning", ""))
-        return result, interactions
+            for ix in interactions:
+                self._log_exchange(f"Stage 2 — Explore (step {ix['step']})", ix["prompt"], ix["answer"],
+                    reasoning=ix["reasoning"])
+        filename = _sanitize_filename(re.sub(r"\.pdf$", "", result.filename.strip(), flags=re.IGNORECASE))
+        return result.folder, filename, interactions
 
     def run(self, pdf_path: Path, user_hint: str | None = None) -> tuple[Path, str, str, list[StageInteraction]]:
-        """Run all three stages and return (target_folder, filename, summary, interactions)."""
+        """Run both stages and return (target_folder, filename, summary, interactions)."""
         if self.config.lm_studio.use_vision:
             images = render_pages(pdf_path, self.config.lm_studio.vision_max_pages)
             text = ""
@@ -237,6 +184,5 @@ class Pipeline:
             images = None
             text = extract_text(pdf_path)
         summary, s1 = self.summarize(text, user_hint, images=images)
-        target_folder, s2 = self.navigate_to_folder(text, summary, user_hint, images=images)
-        filename, s3 = self.choose_filename(text, summary, target_folder, user_hint, images=images)
-        return target_folder, filename, summary, s1 + s2 + s3
+        target_folder, filename, s2 = self.explore_and_file(text, summary, user_hint, images, source=pdf_path)
+        return target_folder, filename, summary, s1 + s2

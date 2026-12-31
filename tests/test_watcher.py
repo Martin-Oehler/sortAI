@@ -24,7 +24,7 @@ def make_cfg(inbox: Path, archive: Path | None = None, dry_run: bool = False) ->
     cfg.prompts_dir = Path("prompts")
     cfg.log_file = Path("logs/sortai.jsonl")
     cfg.dry_run = dry_run
-    cfg.max_navigate_depth = 10
+    cfg.max_agent_turns = 15
     cfg.lm_studio = LMStudioConfig(
         base_url="http://localhost:1234",
         model="test-model",

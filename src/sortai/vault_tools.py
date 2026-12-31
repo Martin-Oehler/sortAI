@@ -1,0 +1,177 @@
+"""Read-only view of the archive for the filing agent.
+
+Every path the model sends or sees is relative to the archive root and written
+with forward slashes. Paths are resolved by walking real directory entries, so
+``..``, absolute paths and links that lead out of the archive cannot escape it.
+"""
+
+from __future__ import annotations
+
+import difflib
+import unicodedata
+from pathlib import Path
+
+import pdfplumber
+
+from sortai.folder_navigator import FolderInfo, list_children_with_info
+
+_MAX_LISTING_CHARS = 4000
+_MAX_FILES_SHOWN = 20
+_MAX_EXCERPT_CHARS = 1500
+_MAX_EXCERPT_PAGES = 3
+_TEXT_SUFFIXES = {".txt", ".md"}
+
+
+class VaultError(Exception):
+    """A tool call that cannot be answered. The message is meant for the model."""
+
+
+def _fold(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def _folder_line(info: FolderInfo) -> str:
+    line = f"- {info.name}/"
+    if info.subfolders:
+        line += f" (contains: {', '.join(info.subfolders)})"
+    if info.description:
+        line += f" — {info.description}"
+    return line
+
+
+def _cut(lines: list[str], limit: int, what: str) -> list[str]:
+    """Keep as many leading *lines* as fit into *limit* characters, and say what is missing."""
+    used = 0
+    for i, line in enumerate(lines):
+        used += len(line) + 1
+        if used > limit:
+            return lines[:i] + [f"… {len(lines) - i} more {what} not shown"]
+    return lines
+
+
+class Vault:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        description_filename: str = "folder-description.md",
+        subfolder_preview_count: int = 5,
+        hidden: tuple[Path, ...] = (),
+    ) -> None:
+        """*hidden* files are neither listed nor readable, e.g. the document being sorted."""
+        self.root = root
+        self._description_filename = description_filename
+        self._preview_count = subfolder_preview_count
+        self._real_root = root.resolve()
+        self._hidden = {p.resolve() for p in hidden}
+
+    # ------------------------------------------------------------------
+    # Path handling
+    # ------------------------------------------------------------------
+
+    def _visible(self, path: Path) -> bool:
+        real = path.resolve()
+        return real not in self._hidden and real.is_relative_to(self._real_root)
+
+    def relative(self, path: Path) -> str:
+        return path.relative_to(self.root).as_posix()
+
+    def _entries(self, folder: Path, *, dirs: bool) -> list[Path]:
+        entries = (p for p in folder.iterdir() if (p.is_dir() if dirs else p.is_file()))
+        return sorted((p for p in entries if self._visible(p)), key=lambda p: p.name)
+
+    def _child(self, folder: Path, name: str, *, dirs: bool) -> Path | None:
+        entries = self._entries(folder, dirs=dirs)
+        return next((p for p in entries if p.name == name), None) or next(
+            (p for p in entries if _fold(p.name) == _fold(name)), None
+        )
+
+    def resolve_folder(self, raw: str) -> Path:
+        """Turn a path from the model into a folder below the root, or raise VaultError."""
+        parts = [p for p in raw.strip().replace("\\", "/").split("/") if p.strip() not in ("", ".")]
+        if ".." in parts:
+            raise VaultError("'..' is not allowed. Give the full path from the archive root.")
+        current = self.root
+        for i, part in enumerate(parts):
+            child = self._child(current, part, dirs=True)
+            if child is None:
+                if i == 0 and len(parts) > 1 and _fold(part) == _fold(self.root.name):
+                    continue  # the model put the archive's own name in front
+                raise VaultError(self._not_found(current, part))
+            current = child
+        return current
+
+    def _not_found(self, folder: Path, name: str) -> str:
+        names = [p.name for p in self._entries(folder, dirs=True)]
+        where = self.relative(folder)
+        message = f"There is no folder '{name}' in '{where}'."
+        close = difflib.get_close_matches(name, names, n=3)
+        if close:
+            message += f" Similar folders there: {', '.join(close)}."
+        elif names:
+            message += f" Call list_folder with '{where}' to see which folders exist."
+        else:
+            message += " It has no sub-folders."
+        return message
+
+    # ------------------------------------------------------------------
+    # Tools
+    # ------------------------------------------------------------------
+
+    def list_folder(self, raw: str) -> str:
+        folder = self.resolve_folder(raw)
+        visible = {p.name for p in self._entries(folder, dirs=True)}
+        infos = [
+            info
+            for info in list_children_with_info(folder, self._description_filename, self._preview_count)
+            if info.name in visible
+        ]
+        lines = [_folder_line(i) for i in infos]
+        if sum(len(line) + 1 for line in lines) > _MAX_LISTING_CHARS:
+            lines = [f"- {i.name}/" for i in infos]  # names matter more than details
+        folders = _cut(lines, _MAX_LISTING_CHARS, "folders")
+
+        internal = {self._description_filename, "classification-memory.md"}
+        names = [f"- {p.name}" for p in self._entries(folder, dirs=False) if p.name not in internal]
+        files = names[:_MAX_FILES_SHOWN]
+        if len(names) > len(files):
+            files.append(f"… {len(names) - len(files)} more files not shown")
+
+        return "\n".join([
+            f"Folder: {self.relative(folder)}",
+            "Sub-folders:", *(folders or ["(none)"]),
+            "Files:", *(files or ["(none)"]),
+        ])
+
+    def read_file(self, raw: str) -> str:
+        parent, _, name = raw.strip().replace("\\", "/").rstrip("/").rpartition("/")
+        path = self._child(self.resolve_folder(parent), name, dirs=False)
+        if path is None:
+            raise VaultError(f"There is no file '{raw}'. Use a path made of a listed folder and a listed file name.")
+        try:
+            text = self._excerpt(path)
+        except VaultError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a broken neighbour must not stop the sorting
+            raise VaultError("This file cannot be read.") from exc
+        if not text.strip():
+            raise VaultError("This file has no readable text, it may be a scan.")
+        if len(text) > _MAX_EXCERPT_CHARS:
+            text = text[:_MAX_EXCERPT_CHARS] + "\n…[truncated]"
+        return f"Beginning of {self.relative(path)}:\n{text}"
+
+    @staticmethod
+    def _excerpt(path: Path) -> str:
+        suffix = path.suffix.lower()
+        if suffix in _TEXT_SUFFIXES:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                return f.read(_MAX_EXCERPT_CHARS + 1)
+        if suffix != ".pdf":
+            raise VaultError(f"Files of type '{suffix}' cannot be read. Only PDF, txt and md files can.")
+        text = ""
+        with pdfplumber.open(path) as pdf:
+            for page in pdf.pages[:_MAX_EXCERPT_PAGES]:
+                text = f"{text}\n\n{(page.extract_text() or '').strip()}".strip()
+                if len(text) > _MAX_EXCERPT_CHARS:
+                    break
+        return text

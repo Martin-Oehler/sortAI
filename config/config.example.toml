@@ -25,8 +25,8 @@ review_mode = false
 # and injects them into future classification prompts.
 enable_memory = true
 
-# Maximum folder depth the navigation loop will traverse before stopping.
-max_navigate_depth = 10
+# How many turns the model may take to explore the archive before it has to decide.
+max_agent_turns = 15
 
 # File name to look for inside each folder as a human-written description.
 # If found, its contents are shown to the LLM as extra context for that folder.

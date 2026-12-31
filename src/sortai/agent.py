@@ -1,0 +1,225 @@
+"""Filing agent: one conversation in which the model explores the archive with tools.
+
+The model lists folders and reads neighbouring files for as many turns as it
+needs, then ends the conversation by calling ``file_document``. The tools are
+read-only: ``file_document`` only returns a decision, the caller moves the file.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from sortai.llm_client import ChatTurn, LMStudioClient, ToolCall
+from sortai.vault_tools import Vault, VaultError
+
+# Used when neither LM Studio nor the config says how large the context is.
+_DEFAULT_CONTEXT = 4096
+# Characters per token before the first reply tells us the real number. Low for German text.
+_CHARS_PER_TOKEN = 3.0
+_TOKENS_PER_IMAGE = 1000
+_FINAL_ATTEMPTS = 3
+# Identical calls in one conversation before the model has to decide.
+_MAX_REPEATS = 3
+
+_DROPPED = "[Result removed to save space. Call the tool again if you still need it.]"
+_DECIDE_NOW = "You have explored enough. Call file_document now with the best folder you have found."
+_USE_A_TOOL = (
+    "That was not a valid tool call. Call list_folder or read_file to look around, "
+    "or file_document to finish."
+)
+
+
+def _tool(name: str, description: str, properties: dict) -> dict:
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": {k: {"type": "string", "description": v} for k, v in properties.items()},
+                "required": list(properties),
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+_FILE_DOCUMENT = _tool(
+    "file_document",
+    "Final step: file the document in an existing folder under a new name. Ends the task.",
+    {
+        "reason": "One or two sentences on why this folder fits better than the alternatives.",
+        "folder": "Existing folder, as a path from the archive root, e.g. 'bank/statements'. '.' is the root.",
+        "filename": "New file name without extension, e.g. '2024-03-31_bank_statement'.",
+    },
+)
+_TOOLS = [
+    _tool(
+        "list_folder",
+        "List the sub-folders and files of an archive folder.",
+        {"path": "Path from the archive root, e.g. 'bank/statements'. '.' is the root."},
+    ),
+    _tool(
+        "read_file",
+        "Read the beginning of a file in the archive, to see what kind of documents a folder holds.",
+        {"path": "File path from the archive root, e.g. 'bank/statements/2024-01-31_statement.pdf'."},
+    ),
+    _FILE_DOCUMENT,
+]
+
+
+class AgentError(Exception):
+    """The model did not come to a usable decision."""
+
+
+@dataclass
+class AgentStep:
+    seen: str       # what the model got since its previous turn
+    action: str     # what it did, e.g. list_folder(path='bank')
+    reasoning: str  # what it said about it
+
+
+@dataclass
+class AgentResult:
+    folder: Path
+    filename: str  # as the model wrote it, not sanitised
+    steps: list[AgentStep] = field(default_factory=list)
+
+
+class FilingAgent:
+    def __init__(self, client: LMStudioClient, vault: Vault, max_turns: int = 15) -> None:
+        self.client = client
+        self.vault = vault
+        self.max_turns = max_turns
+        self._messages: list[dict] = []
+        self._steps: list[AgentStep] = []
+        self._seen: list[str] = []
+        self._calls: dict[tuple[str, str], str] = {}  # call -> id of the message that answers it
+        self._repeats = 0
+        self._chars_per_token = _CHARS_PER_TOKEN
+
+    # ------------------------------------------------------------------
+    # Conversation
+    # ------------------------------------------------------------------
+
+    def run(self, prompt: str, images: list[str] | None = None) -> AgentResult:
+        self._say(prompt, images)
+        context = self.client.loaded_context_length() or self.client.context_length or _DEFAULT_CONTEXT
+        # A reply is a short tool call, so a small context must not be reserved for it.
+        self._max_reply = min(self.client.max_tokens, context // 4)
+        self._budget = context - self._max_reply
+
+        for _ in range(self.max_turns - 1):
+            result = self._turn(_TOOLS)
+            if result:
+                return result
+            if self._repeats >= _MAX_REPEATS:
+                break
+        self._say(_DECIDE_NOW)
+        for _ in range(_FINAL_ATTEMPTS):
+            result = self._turn([_FILE_DOCUMENT])
+            if result:
+                return result
+        raise AgentError("the model explored the archive but did not choose a valid folder")
+
+    def _turn(self, tools: list[dict]) -> AgentResult | None:
+        """One request. Returns the result once the model has filed the document."""
+        turn = self._ask(tools)
+        allowed = {t["function"]["name"]: t["function"]["parameters"]["required"] for t in tools}
+        seen, self._seen = "\n\n".join(self._seen), []
+
+        if not turn.tool_calls or not all(self._valid(c, allowed) for c in turn.tool_calls):
+            # Broken calls are not replayed: chat templates can fail on malformed arguments.
+            self._steps.append(AgentStep(seen, "(no valid tool call)", turn.content))
+            self._messages.append({"role": "assistant", "content": turn.content or "(invalid tool call)"})
+            self._say(_USE_A_TOOL if len(tools) > 1 else _DECIDE_NOW)
+            return None
+
+        self._messages.append({
+            "role": "assistant",
+            "content": turn.content,
+            "tool_calls": [
+                {"id": c.id, "type": "function", "function": {"name": c.name, "arguments": json.dumps(c.arguments)}}
+                for c in turn.tool_calls
+            ],
+        })
+        for call in turn.tool_calls:
+            args = call.arguments
+            shown = ", ".join(f"{k}={v!r}" for k, v in args.items() if k != "reason")
+            self._steps.append(AgentStep(seen, f"{call.name}({shown})", args.get("reason") or turn.content))
+            try:
+                if call.name == "file_document":
+                    if not args["filename"].strip():
+                        raise VaultError("The file name is empty.")
+                    return AgentResult(self.vault.resolve_folder(args["folder"]), args["filename"], self._steps)
+                answer = self._explore(call)
+            except VaultError as exc:
+                answer = f"Error: {exc}"
+            self._seen.append(answer)
+            self._messages.append({"role": "tool", "tool_call_id": call.id, "content": answer})
+        return None
+
+    @staticmethod
+    def _valid(call: ToolCall, allowed: dict[str, list[str]]) -> bool:
+        return (
+            call.name in allowed
+            and call.arguments is not None
+            and all(isinstance(call.arguments.get(key), str) for key in allowed[call.name])
+        )
+
+    def _explore(self, call: ToolCall) -> str:
+        path = call.arguments["path"]
+        key = (call.name, path.strip().strip("/"))
+        previous = next((m for m in self._messages if m.get("tool_call_id") == self._calls.get(key)), None)
+        if key in self._calls:
+            self._repeats += 1
+            if previous and previous["content"] != _DROPPED:
+                return "You already made this call, its result is above. Look somewhere else or call file_document."
+        self._calls[key] = call.id
+        return self.vault.list_folder(path) if call.name == "list_folder" else self.vault.read_file(path)
+
+    def _say(self, text: str, images: list[str] | None = None) -> None:
+        content: str | list[dict] = text
+        if images:
+            content = [{"type": "text", "text": text}] + [
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{i}"}} for i in images
+            ]
+        self._messages.append({"role": "user", "content": content})
+        self._seen.append(text)
+
+    # ------------------------------------------------------------------
+    # Context window
+    # ------------------------------------------------------------------
+
+    def _ask(self, tools: list[dict]) -> ChatTurn:
+        self._make_room(tools)
+        chars, image_tokens = self._size(tools)
+        turn = self.client.chat(self._messages, tools, max_tokens=self._max_reply)
+        if turn.prompt_tokens and turn.prompt_tokens > image_tokens:
+            measured = chars / (turn.prompt_tokens - image_tokens)
+            self._chars_per_token = min(max(measured, 1.5), 4.0)
+        return turn
+
+    def _size(self, tools: list[dict]) -> tuple[int, int]:
+        """(characters of text, estimated tokens of images) in the next request."""
+        chars, images = len(json.dumps(tools)), 0
+        for message in self._messages:
+            content = message["content"]
+            if isinstance(content, list):
+                images += len(content) - 1
+                content = content[0]["text"]
+            chars += len(content) + len(json.dumps(message.get("tool_calls", "")))
+        return chars, images * _TOKENS_PER_IMAGE
+
+    def _make_room(self, tools: list[dict]) -> None:
+        """Drop the oldest tool results until the request fits, but keep the newest one."""
+        results = [m for m in self._messages if m["role"] == "tool"]
+        for message in results[:-1]:
+            chars, image_tokens = self._size(tools)
+            if chars / self._chars_per_token + image_tokens <= self._budget:
+                return
+            if len(message["content"]) > len(_DROPPED):
+                message["content"] = _DROPPED

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from sortai.folder_navigator import FolderInfo, is_leaf, list_children, list_children_with_info
+from sortai.folder_navigator import FolderInfo, list_children, list_children_with_info
 
 
 class TestListChildren:
@@ -114,29 +114,3 @@ class TestListChildrenWithInfo:
         """No children → empty list."""
         result = list_children_with_info(tmp_path)
         assert result == []
-
-
-class TestIsLeaf:
-    def test_true_when_no_subdirectories(self, tmp_path: Path) -> None:
-        """is_leaf returns True for a directory that has no sub-directories."""
-        # Even with files present it should still be a leaf.
-        (tmp_path / "document.pdf").write_bytes(b"%PDF")
-
-        assert is_leaf(tmp_path) is True
-
-    def test_true_for_empty_directory(self, tmp_path: Path) -> None:
-        """is_leaf returns True for a completely empty directory."""
-        assert is_leaf(tmp_path) is True
-
-    def test_false_when_subdirectory_exists(self, tmp_path: Path) -> None:
-        """is_leaf returns False when at least one sub-directory is present."""
-        (tmp_path / "subdir").mkdir()
-
-        assert is_leaf(tmp_path) is False
-
-    def test_false_when_multiple_subdirectories_exist(self, tmp_path: Path) -> None:
-        """is_leaf returns False when multiple sub-directories are present."""
-        (tmp_path / "a").mkdir()
-        (tmp_path / "b").mkdir()
-
-        assert is_leaf(tmp_path) is False

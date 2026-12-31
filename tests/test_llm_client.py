@@ -256,3 +256,53 @@ class TestCompleteStructuredTTL:
 
         call_kwargs = client._openai.chat.completions.create.call_args.kwargs
         assert "extra_body" not in call_kwargs
+
+
+# ---------------------------------------------------------------------------
+# chat and loaded_context_length
+# ---------------------------------------------------------------------------
+
+def _chat_response(arguments: str) -> MagicMock:
+    call = MagicMock(id="c1")
+    call.function.name = "list_folder"
+    call.function.arguments = arguments
+    response = MagicMock()
+    response.choices[0].message.content = None
+    response.choices[0].message.tool_calls = [call]
+    response.usage.prompt_tokens = 123
+    return response
+
+
+class TestChat:
+    def test_sends_tools_and_parses_the_call(self, tmp_path: Path) -> None:
+        client = _make_client(tmp_path, ttl=300)
+        client._openai.chat.completions.create.return_value = _chat_response('{"path": "bank"}')
+
+        turn = client.chat([{"role": "user", "content": "hi"}], [{"type": "function"}], max_tokens=99)
+
+        sent = client._openai.chat.completions.create.call_args.kwargs
+        assert sent["tool_choice"] == "required"
+        assert sent["max_tokens"] == 99
+        assert sent["extra_body"] == {"ttl": 300}
+        assert (turn.content, turn.prompt_tokens) == ("", 123)
+        assert (turn.tool_calls[0].name, turn.tool_calls[0].arguments) == ("list_folder", {"path": "bank"})
+
+    @pytest.mark.parametrize("arguments", ['{"path": "ba', "[]", ""])
+    def test_malformed_arguments_become_none(self, tmp_path: Path, arguments: str) -> None:
+        client = _make_client(tmp_path)
+        client._openai.chat.completions.create.return_value = _chat_response(arguments)
+        assert client.chat([], []).tool_calls[0].arguments is None
+
+
+class TestLoadedContextLength:
+    @pytest.mark.parametrize("instances, expected", [
+        ([{"config": {"context_length": 8192}}], 8192), ([{}], None), ([], None),
+    ])
+    def test_reads_the_loaded_instance(self, tmp_path: Path, instances: list, expected: int | None) -> None:
+        body = json.dumps({"models": [{"key": MODEL, "loaded_instances": instances}]}).encode()
+        with patch("sortai.llm_client.urllib.request.urlopen", return_value=_fake_urlopen_response(body)):
+            assert _make_client(tmp_path).loaded_context_length() == expected
+
+    def test_unknown_when_lm_studio_does_not_answer(self, tmp_path: Path) -> None:
+        with patch("sortai.llm_client.urllib.request.urlopen", side_effect=urllib.error.URLError("down")):
+            assert _make_client(tmp_path).loaded_context_length() is None

@@ -352,8 +352,8 @@ function renderInteractionsHtml(interactions) {
   if (!interactions || interactions.length === 0)
     return '<div class="llm-empty">No LLM interaction data available.</div>';
 
-  const stageOrder = ['summarize', 'navigate', 'choose_filename', 'learn', 'consolidate'];
-  const stageLabels = { summarize: 'Stage 1: Summarize', navigate: 'Stage 2: Navigate to Folder', choose_filename: 'Stage 3: Choose Filename', learn: 'Memory: Learn from Correction', consolidate: 'Memory: Consolidate Rules' };
+  const stageOrder = ['summarize', 'explore', 'navigate', 'choose_filename', 'learn', 'consolidate'];
+  const stageLabels = { summarize: 'Stage 1: Summarize', explore: 'Stage 2: Explore the Archive', navigate: 'Stage 2: Navigate to Folder', choose_filename: 'Stage 3: Choose Filename', learn: 'Memory: Learn from Correction', consolidate: 'Memory: Consolidate Rules' };
   const groups = {};
   for (const ix of interactions) {
     (groups[ix.stage] = groups[ix.stage] || []).push(ix);

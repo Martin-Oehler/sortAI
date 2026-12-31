@@ -47,19 +47,11 @@ _UNKNOWN = ("Stub: unknown document.", (), "stub_document")
 def stub_answer(prompt: str, schema: dict) -> dict:
     """Answer one structured request, telling the stages apart by their schema."""
     props = schema["properties"]
-    summary, folders, filename = next(
+    summary, _, _ = next(
         (answer for text, answer in _ANSWERS.items() if text in prompt), _UNKNOWN
     )
     if "can_classify" in props:
         return {"can_classify": True, "summary": summary, "reason": ""}
-    if "choice" in props:
-        options = props["choice"]["enum"]
-        hint = prompt.partition("**User hint:**")[2].lower()  # empty without a hint
-        hinted = [o for o in options if o != "." and o.lower() in hint]
-        known = [o for o in options if o in folders]
-        return {"reasoning": "stub", "choice": (hinted or known or ["."])[0]}
-    if "filename" in props:
-        return {"reasoning": "stub", "filename": filename}
     if "should_learn" in props:
         return {"reasoning": "stub", "should_learn": True, "rule": "Stub rule from a correction."}
     if "rules" in props:
@@ -67,6 +59,23 @@ def stub_answer(prompt: str, schema: dict) -> dict:
     if "message" in props:
         return {"message": "Hello from the stub."}
     raise ValueError(f"stub does not know this schema, teach stub_answer(): {sorted(props)}")
+
+
+def stub_tool_call(messages: list) -> dict:
+    """Play the filing agent: open the known folders one by one, then file the document."""
+    prompt = messages[0]["content"]
+    if isinstance(prompt, list):  # vision mode: text part plus images
+        prompt = prompt[0]["text"]
+    _, folders, filename = next((a for text, a in _ANSWERS.items() if text in prompt), _UNKNOWN)
+    hint = prompt.partition("**User hint:**")[2].lower()  # empty without a hint
+    hinted = next((f for f in ARCHIVE if f in hint), None)
+    folders = tuple(hinted.split("/")) if hinted else folders
+    opened = sum(m["role"] == "tool" for m in messages)
+    if opened < len(folders):
+        return {"name": "list_folder", "arguments": {"path": "/".join(folders[: opened + 1])}}
+    return {"name": "file_document", "arguments": {
+        "reason": "stub", "folder": "/".join(folders) or ".", "filename": filename,
+    }}
 
 
 class _StubHandler(BaseHTTPRequestHandler):
@@ -85,6 +94,13 @@ class _StubHandler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if not self.path.endswith("/chat/completions"):
             return self._reply(200, {})
+        if "tools" in body:
+            call = stub_tool_call(body["messages"])
+            function = {"name": call["name"], "arguments": json.dumps(call["arguments"])}
+            message = {"role": "assistant", "content": "", "tool_calls": [
+                {"id": f"call_{len(body['messages'])}", "type": "function", "function": function}
+            ]}
+            return self._completion(message, "tool_calls")
         content = body["messages"][-1]["content"]
         if isinstance(content, list):  # vision mode: text part plus images
             content = content[0]["text"]
@@ -92,10 +108,12 @@ class _StubHandler(BaseHTTPRequestHandler):
             answer = stub_answer(content, body["response_format"]["json_schema"]["schema"])
         except (KeyError, ValueError) as exc:
             return self._reply(400, {"error": {"message": str(exc)}})
-        message = {"role": "assistant", "content": json.dumps(answer)}
+        self._completion({"role": "assistant", "content": json.dumps(answer)}, "stop")
+
+    def _completion(self, message: dict, finish_reason: str) -> None:
         self._reply(200, {
             "id": "stub", "object": "chat.completion", "created": 0, "model": "stub",
-            "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
+            "choices": [{"index": 0, "finish_reason": finish_reason, "message": message}],
         })
 
     def log_message(self, *args) -> None:

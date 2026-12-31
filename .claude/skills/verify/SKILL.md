@@ -65,7 +65,7 @@ Check that the printed `Code:` path is the checkout with your change.
 LM Studio is the one thing the sandbox shares with production. `--llm real` sends
 requests with the production default model, so it can delay a document that
 production is processing, but it changes no production data. Do not load or unload
-models by hand. If you add or change an LLM stage, extend `stub_answer()` too.
+models by hand. If you add or change an LLM stage, extend `stub_answer()` or `stub_tool_call()` too.
 
 ## 4. Verify with the CLI
 

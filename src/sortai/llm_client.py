@@ -21,6 +21,28 @@ class LLMResponse:
     reasoning: str
 
 
+@dataclass(slots=True)
+class ToolCall:
+    id: str
+    name: str
+    arguments: Optional[dict]  # None if the model did not write a valid JSON object
+
+
+@dataclass(slots=True)
+class ChatTurn:
+    content: str
+    tool_calls: list[ToolCall]
+    prompt_tokens: Optional[int] = None
+
+
+def _parse_arguments(raw: str) -> Optional[dict]:
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
 class LMStudioClient:
     def __init__(
         self,
@@ -68,6 +90,20 @@ class LMStudioClient:
             if model.get("key") == self.model_name and model.get("loaded_instances"):
                 return True
         return False
+
+    def loaded_context_length(self) -> Optional[int]:
+        """Context length the model is loaded with, or None if LM Studio does not say."""
+        try:
+            data = self._get_v1("models")
+        except RuntimeError:
+            return None
+        for model in data.get("models", []):
+            if model.get("key") == self.model_name:
+                lengths = [
+                    i.get("config", {}).get("context_length") for i in model.get("loaded_instances") or []
+                ]
+                return min((n for n in lengths if n), default=None)
+        return None
 
     def load_model(self) -> None:
         """POST /api/v1/models/load — no-op if TTL is set (use JIT) or model is already loaded.
@@ -127,6 +163,27 @@ class LMStudioClient:
         )
         content = response.choices[0].message.content or ""
         return LLMResponse(content=content, reasoning="")
+
+    def chat(self, messages: list[dict], tools: list[dict], max_tokens: Optional[int] = None) -> ChatTurn:
+        """One turn of a conversation in which the model has to call at least one of *tools*."""
+        response = self._openai.chat.completions.create(
+            model=self.model_name,
+            messages=messages,
+            tools=tools,
+            tool_choice="required",
+            temperature=self.temperature,
+            max_tokens=max_tokens or self.max_tokens,
+            **({"extra_body": {"ttl": self.ttl}} if self.ttl is not None else {}),
+        )
+        message = response.choices[0].message
+        return ChatTurn(
+            content=message.content or "",
+            tool_calls=[
+                ToolCall(id=c.id, name=c.function.name, arguments=_parse_arguments(c.function.arguments))
+                for c in message.tool_calls or []
+            ],
+            prompt_tokens=response.usage.prompt_tokens if response.usage else None,
+        )
 
     # ------------------------------------------------------------------
     # Internal helpers

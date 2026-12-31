@@ -41,7 +41,7 @@ def make_config(archive: Path) -> Config:
     cfg.prompts_dir = Path("prompts")
     cfg.log_file = Path("logs/sortai.jsonl")
     cfg.dry_run = False
-    cfg.max_navigate_depth = 10
+    cfg.max_agent_turns = 15
     cfg.lm_studio = LMStudioConfig(model="test-model")
     cfg.dashboard = DashboardConfig()
     cfg.startup = StartupConfig()
