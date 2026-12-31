@@ -305,7 +305,7 @@ class TestOnEvent:
 
         watcher._on_event(pdf)
         first_due = watcher._pending[pdf]
-        time.sleep(0.01)
+        time.sleep(0.05)  # Windows' monotonic clock can tick only every ~16 ms
         watcher._on_event(pdf)
         second_due = watcher._pending[pdf]
 
