@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from sortai.config import Config, DashboardConfig, LMStudioConfig
+from sortai.config import Config, DashboardConfig, LMStudioConfig, StartupConfig
 from sortai.validator import (
     SampleEntry,
     SampleSet,
@@ -44,6 +44,7 @@ def make_config(archive: Path) -> Config:
     cfg.max_navigate_depth = 10
     cfg.lm_studio = LMStudioConfig(model="test-model")
     cfg.dashboard = DashboardConfig()
+    cfg.startup = StartupConfig()
     return cfg
 
 
