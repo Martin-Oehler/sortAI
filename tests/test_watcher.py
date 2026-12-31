@@ -252,6 +252,29 @@ class TestWatch:
         assert isinstance(handler_arg, _PDFHandler)
         assert handler_arg._callback == watcher._on_event
 
+    def test_raises_when_the_inbox_disappears(self, tmp_path: Path):
+        """A live observer on a missing inbox watches nothing."""
+        watcher = Watcher(make_cfg(tmp_path / "gone"))
+        observer = MagicMock()
+        observer.is_alive.return_value = True
+
+        with self._watch_patches(observer, tmp_path):
+            with pytest.raises(FileNotFoundError, match="no longer available"):
+                watcher.watch()
+
+        observer.stop.assert_called_once()
+
+    def test_stop_just_before_watch_is_not_lost(self, tmp_path: Path):
+        """Shutdown can call stop() after the supervisor decided to watch()."""
+        watcher = Watcher(make_cfg(tmp_path))
+        watcher.stop()
+        thread = threading.Thread(target=watcher.watch, daemon=True)
+        thread.start()
+        thread.join(timeout=5)
+        still_running = thread.is_alive()
+        watcher.stop()
+        assert not still_running
+
 
 # ---------------------------------------------------------------------------
 # Watcher._on_event

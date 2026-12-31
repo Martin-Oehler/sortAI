@@ -4,6 +4,8 @@ from __future__ import annotations
 import logging
 import socket
 import sys
+import threading
+import time
 import types
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -46,6 +48,14 @@ class TestParseArgs:
         assert args.wait_timeout == 90.0
         assert args.wait_interval == 2.0
         assert args.no_message_box is True
+
+    @pytest.mark.parametrize(
+        "flag, value",
+        [("--wait-interval", "0"), ("--wait-interval", "-1"), ("--wait-timeout", "-1")],
+    )
+    def test_rejects_values_that_would_busy_loop(self, flag, value):
+        with pytest.raises(SystemExit):
+            parse_args([f"{flag}={value}"])
 
 
 def _cfg(wait_timeout: float = 0.0, wait_interval: float = 5.0):
@@ -392,3 +402,138 @@ class TestMainFatalErrors:
             "--no-message-box",
         ])
         assert rc == 1
+
+
+# ---------------------------------------------------------------------------
+# Menu clicks while the setup thread is still running
+# ---------------------------------------------------------------------------
+
+class _ThreadedIcon(_FakeIcon):
+    """Runs `setup` on its own thread and blocks until stop(), as pystray does."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._done = threading.Event()
+
+    def run(self, setup=None):
+        thread = threading.Thread(target=setup, args=(self,), daemon=True)
+        thread.start()
+        self._done.wait(10)
+
+    def stop(self):
+        super().stop()
+        self._done.set()
+
+
+def _wait_until(condition, timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+class TestMenuDuringStartup:
+    @pytest.fixture
+    def launch(self, tmp_path, fake_pystray, monkeypatch):
+        """Start main() on a thread; returns (icon, thread, archive)."""
+        fake_pystray.Icon = _ThreadedIcon
+        threads = []
+
+        def _launch(start_server, *flags, mounted=False):
+            monkeypatch.setattr("sortai.tray._start_server", start_server)
+            inbox, archive = tmp_path / "inbox", tmp_path / "archive"
+            inbox.mkdir()
+            if mounted:
+                archive.mkdir()
+            toml = _write_config(tmp_path, archive=archive, inbox=inbox)
+            argv = [
+                "--config", str(toml),
+                "--log-file", str(tmp_path / "logs" / "dashboard.log"),
+                "--port", str(_free_port()),
+                "--wait-interval", "0.05",
+                *flags,
+            ]
+            thread = threading.Thread(target=main, args=(argv,), daemon=True)
+            thread.start()
+            threads.append(thread)
+            assert _wait_until(lambda: _FakeIcon.instances and _FakeIcon.instances[-1].visible)
+            return _FakeIcon.instances[-1], thread, archive
+
+        yield _launch
+        for icon in _FakeIcon.instances:
+            icon.stop()
+        for thread in threads:
+            thread.join(timeout=5)
+
+    @staticmethod
+    def _server():
+        server, thread = MagicMock(), MagicMock()
+        thread.is_alive.return_value = False
+        return server, thread
+
+    def test_retry_is_not_offered_and_does_nothing_while_waiting(self, launch):
+        """A second bring-up would start a second server on the same port."""
+        def slow_start(*args):
+            time.sleep(0.2)
+            return self._server()
+
+        start = MagicMock(side_effect=slow_start)
+        icon, _, archive = launch(start)
+        retry = _menu_item(icon, "Retry now")
+        assert retry.visible is False
+        retry.action(icon, None)  # a menu that was already open can still fire
+
+        archive.mkdir()
+        assert _wait_until(lambda: icon.title == _TITLE_RUNNING)
+        time.sleep(0.4)
+        assert start.call_count == 1
+
+    def test_retry_starts_the_dashboard_after_the_wait_gave_up(self, launch):
+        start = MagicMock(return_value=self._server())
+        icon, _, archive = launch(start, "--no-wait")
+        assert _wait_until(lambda: _menu_item(icon, "Retry now").visible)
+
+        archive.mkdir()
+        _menu_item(icon, "Retry now").action(icon, None)
+        assert _wait_until(lambda: icon.title == _TITLE_RUNNING)
+        start.assert_called_once()
+
+    def test_quit_while_the_server_is_starting_stops_it(self, launch):
+        """Otherwise its non-daemon thread outlives the icon."""
+        starting = threading.Event()
+        server, server_thread = self._server()
+
+        def slow_start(*args):
+            starting.set()
+            time.sleep(0.2)
+            return server, server_thread
+
+        icon, thread, _ = launch(slow_start, mounted=True)
+        assert starting.wait(5)
+        _menu_item(icon, "Quit").action(icon, None)
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+        server.handle_exit.assert_called()
+
+    def test_quit_while_waiting_never_starts_the_server(self, launch):
+        start = MagicMock(return_value=self._server())
+        icon, thread, archive = launch(start)
+        _menu_item(icon, "Quit").action(icon, None)
+        archive.mkdir()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+        time.sleep(0.2)
+        start.assert_not_called()
+
+    def test_clicking_the_icon_while_waiting_does_not_open_a_dead_page(
+        self, launch, monkeypatch
+    ):
+        opened = MagicMock()
+        monkeypatch.setattr("sortai.tray.webbrowser.open", opened)
+        icon, _, _ = launch(MagicMock(return_value=self._server()))
+        # pystray runs the default item's action on click, even if it is disabled.
+        _menu_item(icon, "Open Dashboard").action(icon, None)
+        opened.assert_not_called()
+        assert any("not running yet" in msg for msg, _ in icon.notifications)

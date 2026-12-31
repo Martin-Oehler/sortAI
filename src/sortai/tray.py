@@ -30,6 +30,20 @@ _TITLE_UNAVAILABLE = "sortAI — archive unavailable"
 _WAIT_LOG_EVERY = 30.0
 
 
+def _positive_seconds(text: str) -> float:
+    value = float(text)
+    if not value > 0:
+        raise argparse.ArgumentTypeError(f"must be greater than 0: {text}")
+    return value
+
+
+def _non_negative_seconds(text: str) -> float:
+    value = float(text)
+    if not value >= 0:
+        raise argparse.ArgumentTypeError(f"must not be negative: {text}")
+    return value
+
+
 def parse_args(argv: "list[str] | None" = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="sortai-tray",
@@ -55,14 +69,14 @@ def parse_args(argv: "list[str] | None" = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--wait-timeout",
-        type=float,
+        type=_non_negative_seconds,
         default=None,
         help="Seconds to wait for the inbox/archive to appear, 0 = forever "
              "(default: from config [startup], else 0)",
     )
     parser.add_argument(
         "--wait-interval",
-        type=float,
+        type=_positive_seconds,
         default=None,
         help="Seconds between existence checks while waiting (default: from config, else 5)",
     )
@@ -203,14 +217,33 @@ def main(argv: "list[str] | None" = None) -> int:
 
     from sortai.startup import wait_for_paths
 
-    # Written by the setup thread, read by the menu callbacks on the message-loop
-    # thread; both only ever swap whole values, so no lock is needed.
-    state: dict = {"server": None, "thread": None}
+    # Shared between the setup/retry thread and the menu callbacks on the
+    # message-loop thread. "busy" is True while a bring-up is waiting or starting,
+    # so that only one runs at a time.
+    state: dict = {"server": None, "thread": None, "busy": True}
     stop = threading.Event()
+    # Held while starting the server and while quitting, so that Quit either sees
+    # the new server or prevents it. Otherwise the non-daemon server thread could
+    # start after Quit and keep the process alive without an icon.
+    start_lock = threading.Lock()
 
     def _bring_up(icon) -> None:
         """Setup thread: wait for the drives, then start the dashboard."""
         icon.visible = True
+        try:
+            title = _wait_and_start(icon)
+        except Exception as exc:
+            logger.exception("failed to start the dashboard")
+            _notify(icon, f"Could not start the dashboard: {exc}", level=logging.ERROR)
+            title = _TITLE_UNAVAILABLE
+        state["busy"] = False
+        if stop.is_set():
+            return
+        icon.title = title
+        icon.update_menu()
+
+    def _wait_and_start(icon) -> str:
+        """Do the work of :func:`_bring_up`; returns the resulting icon title."""
         timeout, interval = _resolve_wait(args, cfg)
         last_logged = [-_WAIT_LOG_EVERY]
 
@@ -224,54 +257,54 @@ def main(argv: "list[str] | None" = None) -> int:
                 elapsed,
             )
 
-        try:
-            missing = wait_for_paths(
-                [cfg.inbox, cfg.archive],
-                timeout=timeout,
-                interval=interval,
-                stop=stop,
-                on_wait=_log_progress,
+        missing = wait_for_paths(
+            [cfg.inbox, cfg.archive],
+            timeout=timeout,
+            interval=interval,
+            stop=stop,
+            on_wait=_log_progress,
+        )
+        if missing and not stop.is_set():
+            _notify(
+                icon,
+                "Not available: "
+                + ", ".join(str(p) for p in missing)
+                + ". Use 'Retry now' once the drive is mounted.",
+                _TITLE_UNAVAILABLE,
+                level=logging.ERROR,
             )
+            return _TITLE_UNAVAILABLE
+
+        with start_lock:
             if stop.is_set():
-                return
-            if missing:
-                icon.title = _TITLE_UNAVAILABLE
-                _notify(
-                    icon,
-                    "Not available: "
-                    + ", ".join(str(p) for p in missing)
-                    + ". Use 'Retry now' once the drive is mounted.",
-                    _TITLE_UNAVAILABLE,
-                    level=logging.ERROR,
-                )
-                icon.update_menu()
-                return
-            if _port_in_use(port):
-                # Another instance may have started during a long wait.
-                icon.title = _TITLE_UNAVAILABLE
-                _notify(
-                    icon,
-                    f"Port {port} is now in use — another sortAI is already running.",
-                    level=logging.WARNING,
-                )
-                icon.update_menu()
-                return
-            state["server"], state["thread"] = _start_server(cfg, port, url)
-            icon.title = _TITLE_RUNNING
-            icon.update_menu()
-        except Exception as exc:
-            logger.exception("failed to start the dashboard")
-            icon.title = _TITLE_UNAVAILABLE
-            _notify(icon, f"Could not start the dashboard: {exc}", level=logging.ERROR)
-            icon.update_menu()
+                return _TITLE_UNAVAILABLE
+            # Another instance may have started during a long wait.
+            port_taken = _port_in_use(port)
+            if not port_taken:
+                state["server"], state["thread"] = _start_server(cfg, port, url)
+        if port_taken:
+            _notify(
+                icon,
+                f"Port {port} is now in use — another sortAI is already running.",
+                level=logging.WARNING,
+            )
+            return _TITLE_UNAVAILABLE
+        return _TITLE_RUNNING
 
     def _open_dashboard(icon, item) -> None:
+        # Clicking the icon itself runs this even while the menu item is disabled.
+        if state["server"] is None:
+            _notify(icon, "The dashboard is not running yet.", icon.title)
+            return
         webbrowser.open(url)
 
     def _retry(icon, item) -> None:
         # Menu callbacks run on the message loop; waiting inline would freeze the
         # icon, so hand the retry to a worker.
+        if state["busy"] or state["server"] is not None:
+            return
         logger.info("retry requested from tray menu")
+        state["busy"] = True
         icon.title = _TITLE_WAITING
         icon.update_menu()
         threading.Thread(target=_bring_up, args=(icon,), daemon=True, name="sortai-retry").start()
@@ -279,7 +312,8 @@ def main(argv: "list[str] | None" = None) -> int:
     def _quit(icon, item) -> None:
         logger.info("quit requested from tray menu")
         stop.set()  # releases a setup thread parked in wait_for_paths
-        server = state["server"]
+        with start_lock:
+            server = state["server"]
         if server is not None:
             # handle_exit flushes SSE clients and sets should_exit (thread-safe).
             server.handle_exit(signal.SIGINT, None)
@@ -296,7 +330,11 @@ def main(argv: "list[str] | None" = None) -> int:
                 default=True,
                 enabled=lambda item: state["server"] is not None,
             ),
-            pystray.MenuItem("Retry now", _retry, visible=lambda item: state["server"] is None),
+            pystray.MenuItem(
+                "Retry now",
+                _retry,
+                visible=lambda item: not state["busy"] and state["server"] is None,
+            ),
             pystray.MenuItem("Quit", _quit),
         ),
     )
@@ -306,8 +344,10 @@ def main(argv: "list[str] | None" = None) -> int:
     # waiting for a drive to mount.
     icon.run(setup=_bring_up)
 
-    server = state["server"]
-    server_thread = state["thread"]
+    stop.set()
+    with start_lock:
+        server = state["server"]
+        server_thread = state["thread"]
     if server is not None and server_thread is not None:
         server_thread.join(timeout=10)
         if server_thread.is_alive():

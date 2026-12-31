@@ -469,17 +469,51 @@ class TestWatcherThreadMain:
             thread.join(timeout=5)
         assert not thread.is_alive()
 
-    def test_gives_up_when_the_inbox_never_appears(self, cfg: Config):
-        cfg.inbox = cfg.inbox.parent / "never"
+    def test_startup_wait_timeout_does_not_end_supervision(self, capsys, cfg: Config):
+        """Giving up would leave the dashboard blind with no way to retry."""
+        cfg.inbox = cfg.inbox.parent / "late-inbox"
         cfg.startup.wait_timeout = 0.05
         cfg.startup.wait_interval = 0.01
         stop = threading.Event()
         watcher = MagicMock()
+        watcher.watch.side_effect = lambda: stop.wait(5)
 
         thread = self._run(cfg, watcher, stop)
-        thread.join(timeout=5)
+        try:
+            time.sleep(0.2)
+            assert thread.is_alive()
+            cfg.inbox.mkdir()
+            assert _wait_for(lambda: watcher.watch.called)
+        finally:
+            stop.set()
+            thread.join(timeout=5)
+        assert capsys.readouterr().err.count("waiting for the inbox") == 1
+
+    def test_real_watcher_recovers_when_the_inbox_vanishes(self, cfg: Config):
+        """watchdog's observer stays alive after its directory is gone."""
+        import sortai.dashboard_server as ds
+        from sortai.watcher import Watcher
+
+        cfg.startup.wait_interval = 0.01
+        stop = threading.Event()
+        watcher = Watcher(cfg)
+        arms = []
+        original_run_once = watcher.run_once
+        watcher.run_once = lambda: (arms.append(1), original_run_once())
+
+        with patch.object(ds, "_WATCHER_RESTART_DELAY", 0.01):
+            thread = self._run(cfg, watcher, stop)
+            try:
+                assert _wait_for(lambda: len(arms) == 1)
+                cfg.inbox.rmdir()
+                time.sleep(1.5)
+                cfg.inbox.mkdir()
+                assert _wait_for(lambda: len(arms) == 2), "watcher was not re-armed"
+            finally:
+                stop.set()
+                watcher.stop()
+                thread.join(timeout=5)
         assert not thread.is_alive()
-        watcher.watch.assert_not_called()
 
     def test_re_arms_after_a_crash(self, capsys, cfg: Config):
         """A crash used to kill the thread silently, leaving the dashboard blind."""

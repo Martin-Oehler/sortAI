@@ -70,8 +70,9 @@ typed by hand. To bound it, set `[startup] wait_timeout` (seconds) in
 `config/config.toml`; when it expires the icon stays alive and offers **Retry
 now**. `wait_interval` controls the poll cadence (default 5 s). The flags
 `--wait-timeout`, `--wait-interval` and `--no-wait` override the config for
-one-off runs. The inbox watcher is supervised the same way: if the inbox
-disappears while running, it logs and re-arms instead of dying silently.
+one-off runs. If the inbox disappears while the dashboard is running, the inbox
+watcher logs it, waits for the inbox to return (without a time limit) and then
+resumes.
 
 ---
 

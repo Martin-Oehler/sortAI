@@ -14,6 +14,7 @@ from rich.console import Console
 from sortai.config import Config
 from sortai.llm_client import LMStudioClient
 from sortai.processor import process_document
+from sortai.startup import path_exists
 
 if TYPE_CHECKING:
     from sortai.review_store import ReviewStore
@@ -68,12 +69,12 @@ class Watcher:
                 return
 
     def watch(self) -> None:
-        """Block until Ctrl-C, processing PDFs as they appear in the inbox."""
+        """Block until Ctrl-C, processing PDFs as they appear in the inbox.
+
+        Raises FileNotFoundError if the inbox disappears while watching.
+        """
         from watchdog.observers import Observer
 
-        # The finally block below sets _stop, so clear it to stay re-runnable —
-        # the dashboard's supervisor re-arms the watcher after a crash.
-        self._stop.clear()
         handler = _PDFHandler(self._on_event)
         observer = Observer()
         observer.schedule(handler, str(self.cfg.inbox), recursive=False)
@@ -92,6 +93,12 @@ class Watcher:
         try:
             while observer.is_alive() and not self._stop.is_set():
                 self._flush_pending()
+                # The observer thread outlives a deleted or unmounted inbox, so
+                # is_alive() alone would leave us watching nothing.
+                if not path_exists(self.cfg.inbox) or any(
+                    not emitter.is_alive() for emitter in observer.emitters
+                ):
+                    raise FileNotFoundError(f"inbox is no longer available: {self.cfg.inbox}")
                 time.sleep(0.5)
         except KeyboardInterrupt:
             pass
@@ -101,6 +108,13 @@ class Watcher:
             observer.join()
             worker.join()
             console.print("\n[dim]Watcher stopped.[/dim]")
+
+    def reset(self) -> None:
+        """Allow another watch() after an earlier one ended.
+
+        Separate from watch() so that a stop() arriving just before it still counts.
+        """
+        self._stop.clear()
 
     def stop(self) -> None:
         """Signal the watcher to stop (can be called from another thread)."""

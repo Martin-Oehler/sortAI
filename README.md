@@ -195,7 +195,7 @@ wait_timeout = 0   # seconds to wait for inbox/archive; 0 = forever
 wait_interval = 5  # seconds between checks
 ```
 
-Used by the tray app only — `sortai sort`, `watch` and `dashboard` still fail immediately with a
+Used by the tray app at startup only — `sortai sort`, `watch` and `dashboard` still fail immediately with a
 clear error when a configured path is missing.
 
 ### Linux (systemd user service)

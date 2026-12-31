@@ -23,7 +23,7 @@ DEFAULT_WAIT_TIMEOUT: "float | None" = None
 DEFAULT_WAIT_INTERVAL = 5.0
 
 
-def _exists(path: Path) -> bool:
+def path_exists(path: Path) -> bool:
     """``path.exists()`` that treats an unreachable drive as "not there"."""
     try:
         return path.exists()
@@ -45,7 +45,7 @@ def missing_paths(paths: "Iterable[Path]") -> "list[Path]":
         if path in seen:
             continue
         seen.add(path)
-        if not _exists(path):
+        if not path_exists(path):
             missing.append(path)
     return missing
 
