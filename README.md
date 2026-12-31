@@ -293,6 +293,14 @@ pytest tests/ -v --cov=src/sortai
 
 The tests need no LLM and no existing archive. They also run on every pull request, on Linux and Windows.
 
+## Automated pull request reviews
+
+Claude reads every pull request and comments on the problems it finds. The **Claude review** check turns red on a serious finding, and also when the review could not finish. It skips drafts and pull requests from forks.
+
+The review runs on a Claude subscription. It needs a token from `claude setup-token`, saved as the repository secret `CLAUDE_CODE_OAUTH_TOKEN`. The token is valid for one year.
+
+If you disagree with a finding, reply to its comment with the reason, then re-run all jobs of the check. The next review takes your reply into account.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
