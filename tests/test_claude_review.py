@@ -149,6 +149,7 @@ def test_counts_rounds_with_findings_and_a_clean_review_resets(run_publish):
     method, path, body = run_publish.status
     assert (method, path) == ("PATCH", "issues/comments/50")
     assert "round 3 of 3" in body and "used up" in body
+    assert "Two files with one name." in body
 
     run_publish([], rounds=2)
     assert "claude-review-rounds: 0 " in run_publish.status[2]

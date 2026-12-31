@@ -107,13 +107,20 @@ def status_text(review, rounds):
         head, step = "no open findings", "Nothing left to fix."
     else:
         head = f"{count} open finding{'' if count == 1 else 's'}, round {rounds} of {MAX_ROUNDS}"
-        step = "The agent working on this pull request fixes them and pushes, which starts the next round."
+        step = "The agent working on this pull request fixes what is open and pushes, which starts the next round."
         if rounds >= MAX_ROUNDS:
             step = (
                 "The automatic rounds are used up. The repository owner decides how to go on. "
                 f"The label `{MORE_ROUNDS_LABEL}` allows more rounds."
             )
-    return f"**Claude review: {head}**\n\n{review['summary']}\n\n{step}\n\n<!-- claude-review-rounds: {rounds} -->"
+    # The explanations are repeated because a known finding gets no new comment, even if
+    # a push fixed part of it.
+    findings = [
+        f"- {LABELS[f['severity']]}: **{f['title']}** (`{f['path']}:{f['line']}`)\n  {' '.join(f['explanation'].split())}"
+        for f in review["findings"]
+    ]
+    marker = f"<!-- claude-review-rounds: {rounds} -->"
+    return "\n\n".join([f"**Claude review: {head}**", review["summary"], *findings, step, marker])
 
 
 def commentable_lines(patch):
