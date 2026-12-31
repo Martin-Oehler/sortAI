@@ -20,6 +20,8 @@ _MAX_FILES_SHOWN = 20
 _MAX_EXCERPT_CHARS = 1500
 _MAX_EXCERPT_PAGES = 3
 _FILES_PER_FOLDER = 3
+_SUBFOLDERS_SAMPLED = 5
+_SAMPLE_CHARS = 300
 _TEXT_SUFFIXES = {".txt", ".md"}
 _MEMORY_FILENAME = "classification-memory.md"
 
@@ -81,6 +83,9 @@ class Vault:
     def _entries(self, folder: Path, *, dirs: bool) -> list[Path]:
         entries = (p for p in folder.iterdir() if (p.is_dir() if dirs else p.is_file()))
         return sorted((p for p in entries if self._visible(p)), key=lambda p: p.name)
+
+    def has_subfolders(self, folder: Path) -> bool:
+        return bool(self._entries(folder, dirs=True))
 
     def _child(self, folder: Path, name: str, *, dirs: bool) -> Path | None:
         entries = self._entries(folder, dirs=dirs)
@@ -169,7 +174,7 @@ class Vault:
             lines = [f"- {i.name}/" for i in infos]  # names matter more than details
         folders = _cut(lines, _MAX_LISTING_CHARS, "folders")
 
-        names = [f"- {p.name}" for p in self._entries(folder, dirs=False) if self._is_document(p)]
+        names = [f"- {p.name}" for p in self._documents(folder)]
         files = names[:_MAX_FILES_SHOWN]
         if len(names) > len(files):
             files.append(f"… {len(names) - len(files)} more files not shown")
@@ -195,16 +200,37 @@ class Vault:
         raise VaultError(f"There is no file '{raw}'. {self.list_folder(parent)}")
 
     def _read_folder(self, folder: Path) -> str:
-        files = [p for p in self._entries(folder, dirs=False) if self._is_document(p)]
+        files = self._documents(folder)
         if not files:
+            samples = self.sample_subfolders(folder)
+            if samples:
+                return f"{self.relative(folder)} has no files of its own.\n{samples}"
             raise VaultError(f"This folder holds no files to read.\n{self.list_folder(self.relative(folder))}")
+        shown = files[-_FILES_PER_FOLDER:]  # names often start with a date, so these are the newest
+        head = f"{len(shown)} of {len(files)} files in {self.relative(folder)}:"
+        return "\n\n".join([head, *self._beginnings(shown, _MAX_EXCERPT_CHARS // _FILES_PER_FOLDER)])
+
+    def sample_subfolders(self, folder: Path) -> str:
+        """The beginning of the last file of each sub-folder, or "" if there is none to show."""
+        subfolders = self._entries(folder, dirs=True)
+        newest = [files[-1] for files in map(self._documents, subfolders) if files]
+        if not newest:
+            return ""
+        shown = newest[:_SUBFOLDERS_SAMPLED]
+        head = f"One file from each of {len(shown)} of its {len(subfolders)} sub-folders:"
+        return "\n\n".join([head, *self._beginnings(shown, _SAMPLE_CHARS)])
+
+    def _beginnings(self, paths: list[Path], limit: int) -> list[str]:
         parts = []
-        for path in files[-_FILES_PER_FOLDER:]:  # names often start with a date, so these are the newest
+        for path in paths:
             try:
-                parts.append(self._beginning(path, _MAX_EXCERPT_CHARS // _FILES_PER_FOLDER))
+                parts.append(self._beginning(path, limit))
             except VaultError as exc:
                 parts.append(f"{self.relative(path)}: {exc}")
-        return "\n\n".join([f"{len(parts)} of {len(files)} files in {self.relative(folder)}:", *parts])
+        return parts
+
+    def _documents(self, folder: Path) -> list[Path]:
+        return [p for p in self._entries(folder, dirs=False) if self._is_document(p)]
 
     def _is_document(self, path: Path) -> bool:
         return path.name not in (self._description_filename, _MEMORY_FILENAME)

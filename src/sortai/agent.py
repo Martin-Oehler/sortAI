@@ -104,6 +104,7 @@ class FilingAgent:
         self._steps: list[AgentStep] = []
         self._seen: list[str] = []
         self._calls: dict[tuple[str, str], str] = {}  # call -> id of the message that answers it
+        self._shown: set[Path] = set()  # folders whose content the model has seen
         self._repeats = 0
         self._chars_per_token = _CHARS_PER_TOKEN
 
@@ -160,8 +161,12 @@ class FilingAgent:
                 if call.name == "file_document":
                     if not args["filename"].strip():
                         raise VaultError("The file name is empty.")
-                    return AgentResult(self.vault.resolve_folder(args["folder"]), args["filename"], self._steps)
-                answer = self._explore(call)
+                    folder = self.vault.resolve_folder(args["folder"])
+                    if folder in self._shown or len(tools) == 1:
+                        return AgentResult(folder, args["filename"], self._steps)
+                    answer = self._look_first(folder)
+                else:
+                    answer = self._explore(call)
             except VaultError as exc:
                 answer = f"Error: {exc}"
             self._seen.append(answer)
@@ -185,7 +190,37 @@ class FilingAgent:
             if previous and previous["content"] != _DROPPED:
                 return "You already made this call, its result is above. Look somewhere else or call file_document."
         self._calls[key] = call.id
-        return self.vault.list_folder(path) if call.name == "list_folder" else self.vault.read_file(path)
+        if call.name == "read_file":
+            return self.vault.read_file(path)
+        listing = self.vault.list_folder(path)
+        folder = self.vault.resolve_folder(path)
+        if not self.vault.has_subfolders(folder):
+            self._shown.add(folder)
+        return listing
+
+    def _look_first(self, folder: Path) -> str:
+        """Answer the first attempt to file somewhere with what is in that folder.
+
+        Small models tend to file at once, and one level too high. A folder with
+        sub-folders therefore always gets this check, even if it was listed before.
+        """
+        self._shown.add(folder)
+        where = self.vault.relative(folder)
+        parts = ["Not filed yet. Check the content of this folder first.", self.vault.list_folder(where)]
+        if self.vault.has_subfolders(folder):
+            samples = self.vault.sample_subfolders(folder)
+            if samples:
+                parts.append(samples)
+            parts.append(
+                "Does one of the sub-folders fit? Then file the document there. "
+                f"If none fits, call file_document with '{where}' again."
+            )
+        else:
+            parts.append(
+                "If the document belongs with these files, call file_document again and match their naming. "
+                "If not, look at another folder."
+            )
+        return "\n\n".join(parts)
 
     def _say(self, text: str, images: list[str] | None = None) -> None:
         content: str | list[dict] = text

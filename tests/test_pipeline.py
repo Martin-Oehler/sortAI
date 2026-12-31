@@ -253,19 +253,19 @@ class TestRun:
 
     def test_returns_folder_filename_summary_and_interactions(self, tmp_path: Path):
         (tmp_path / "bank").mkdir()
-        client = _client(_file_turn("bank", "2024_Brief.pdf"))
+        client = _client(_file_turn("bank", "2024_Brief.pdf"), _file_turn("bank", "2024_Brief.pdf"))
 
         target, name, summary, interactions = _run(make_config(tmp_path), client, tmp_path / "x.pdf")
 
         assert (target, name, summary) == (tmp_path / "bank", "2024_brief.pdf", "THE SUMMARY")
-        assert [ix["stage"] for ix in interactions] == ["summarize", "explore"]
+        assert [ix["stage"] for ix in interactions] == ["summarize", "explore", "explore"]
         assert interactions[1]["answer"] == "file_document(folder='bank', filename='2024_Brief.pdf')"
         assert interactions[1]["reasoning"] == "fits"
 
     def test_first_message_holds_document_summary_listing_hint_and_memory(self, tmp_path: Path):
         (tmp_path / "bank").mkdir()
         (tmp_path / "classification-memory.md").write_text("1. RULE", encoding="utf-8")
-        client = _client(_file_turn("bank"))
+        client = _client(_file_turn("bank"), _file_turn("bank"))
 
         _, _, _, interactions = _run(make_config(tmp_path), client, tmp_path / "x.pdf", hint="MY HINT")
 
@@ -278,7 +278,7 @@ class TestRun:
         (tmp_path / "answer.pdf").write_bytes(b"%PDF")
         (tmp_path / "other.pdf").write_bytes(b"%PDF")
         look = ChatTurn("", [ToolCall("c0", "list_folder", {"analysis": "", "path": "."})])
-        client = _client(look, _file_turn("."))
+        client = _client(look, _file_turn("."), _file_turn("."))
 
         _, _, _, interactions = _run(make_config(tmp_path), client, tmp_path / "answer.pdf")
 

@@ -74,7 +74,7 @@ def test_explores_several_folders_before_filing(vault: Vault):
 
 
 def test_invalid_folder_is_reported_back(vault: Vault):
-    client = ScriptedClient(file("bank/statement"), file("bank/statements"))
+    client = ScriptedClient(file("bank/statement"), file("bank/statements"), file("bank/statements"))
     result = FilingAgent(client, vault).run("PROMPT")
     assert result.folder == vault.root / "bank" / "statements"
     assert "Similar folders there: statements" in client.requests[1]["messages"][-1]["content"]
@@ -87,7 +87,7 @@ def test_invalid_folder_is_reported_back(vault: Vault):
     ChatTurn("", [ToolCall("x", "delete_file", {"analysis": "", "path": "bank"})]),
 ])
 def test_broken_calls_are_not_replayed(vault: Vault, broken: ChatTurn):
-    client = ScriptedClient(broken, file("bank"))
+    client = ScriptedClient(broken, file("bank"), file("bank"))
     assert FilingAgent(client, vault).run("PROMPT").folder == vault.root / "bank"
     messages = client.requests[1]["messages"]
     assert [m["role"] for m in messages] == ["user", "assistant", "user"]
@@ -118,19 +118,41 @@ def test_gives_up_without_a_valid_decision(vault: Vault):
 def test_old_results_make_room_for_new_ones(vault: Vault):
     for name in ("a", "b", "c", "d"):
         (vault.root / f"{name}.txt").write_text(name * 1500, encoding="utf-8")
-    client = ScriptedClient(*[call("read_file", path=f"{n}.txt") for n in "abcd"], file("bank"), loaded=2400)
+    client = ScriptedClient(*[call("read_file", path=f"{n}.txt") for n in "abcd"], file("invoices"), file("invoices"), loaded=2400)
     FilingAgent(client, vault).run("PROMPT")
 
-    results = [m["content"] for m in client.requests[-1]["messages"] if m["role"] == "tool"]
+    results = [m["content"] for m in client.requests[4]["messages"] if m["role"] == "tool"]
     assert results[0] == _DROPPED
     assert "dddd" in results[-1]
-    assert client.requests[-1]["messages"][0]["content"] == "PROMPT"
+    assert client.requests[4]["messages"][0]["content"] == "PROMPT"
     assert client.requests[0]["max_tokens"] == 600
 
 
 def test_dropped_result_can_be_requested_again(vault: Vault):
     for name in ("a", "b", "c", "d"):
         (vault.root / f"{name}.txt").write_text(name * 1500, encoding="utf-8")
-    client = ScriptedClient(*[call("read_file", path=f"{n}.txt") for n in "abcda"], file("bank"), loaded=2400)
+    client = ScriptedClient(*[call("read_file", path=f"{n}.txt") for n in "abcda"], file("invoices"), file("invoices"), loaded=2400)
     FilingAgent(client, vault).run("PROMPT")
-    assert "aaaa" in client.requests[-1]["messages"][-1]["content"]
+    assert "aaaa" in client.requests[5]["messages"][-1]["content"]
+
+
+def test_has_to_see_a_folder_before_filing_there(vault: Vault):
+    client = ScriptedClient(file("invoices"), file("invoices"))
+    result = FilingAgent(client, vault).run("PROMPT")
+    assert result.folder == vault.root / "invoices"
+    answer = client.requests[1]["messages"][-1]["content"]
+    assert answer.startswith("Not filed yet.") and "2024_phone.txt" in answer
+
+
+def test_folder_with_subfolders_is_questioned_even_after_listing_it(vault: Vault):
+    (vault.root / "bank" / "letters" / "a.txt").write_text("Customer 17", encoding="utf-8")
+    client = ScriptedClient(call("list_folder", path="bank"), file("bank"), call("list_folder", path="bank/letters"),
+                            file("bank/letters"))
+    result = FilingAgent(client, vault).run("PROMPT")
+    assert result.folder == vault.root / "bank" / "letters"
+    assert "Customer 17" in client.requests[2]["messages"][-1]["content"]
+
+
+def test_choice_of_a_parent_folder_can_be_confirmed(vault: Vault):
+    client = ScriptedClient(file("bank"), file("bank"))
+    assert FilingAgent(client, vault).run("PROMPT").folder == vault.root / "bank"

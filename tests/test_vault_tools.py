@@ -129,6 +129,14 @@ class TestReadFile:
         assert "a note" in text and "cannot be read" in text
         assert "Bank mail." not in text  # the folder description is not a document
 
+    def test_folder_without_own_files_shows_one_from_each_subfolder(self, root: Path):
+        for name in ("a", "b"):
+            (root / "Verträge" / name).mkdir()
+            (root / "Verträge" / name / "1.txt").write_text(f"past {name}", encoding="utf-8")
+            (root / "Verträge" / name / "2.txt").write_text(f"new {name}", encoding="utf-8")
+        text = Vault(root).read_file("Verträge")
+        assert "new a" in text and "new b" in text and "past" not in text
+
     def test_folder_without_files(self, root: Path):
         with pytest.raises(VaultError, match="no files to read"):
             Vault(root).read_file("bank/statements")
@@ -156,7 +164,7 @@ class TestReadFile:
         with pytest.raises(VaultError):
             Vault(root).read_file(name)
 
-    @pytest.mark.parametrize("raw", ["bank/missing.pdf", "../outside/secret.txt", ""])
+    @pytest.mark.parametrize("raw", ["bank/missing.pdf", "../outside/secret.txt"])
     def test_other_paths_are_refused(self, root: Path, raw: str):
         with pytest.raises(VaultError):
             Vault(root).read_file(raw)

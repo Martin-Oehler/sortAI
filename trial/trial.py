@@ -85,6 +85,28 @@ DOCS3 = [
  ("Berufskolleg\nBeglaubigte Zeugnisabschrift 2024 fuer Jonathan Brenner", "Schule/Berufskolleg"),
  ("Funkel Mobilfunk\nVertragsverlaengerung Tarif Flex vom 10.10.2024", "Rechnungen/Telefon"),
 ]
+# Fourth set, written before any run of the version that has to look before it files.
+VAULT.update({
+ "Gesundheit/Praxis Sommer/Befunde/2022-04-01_blutbild.pdf": "Praxis Dr. Sommer Laborbefund Blutbild",
+ "Gesundheit/Praxis Sommer/Rechnungen/2022-04-20_rechnung.pdf": "Praxis Dr. Sommer Rechnung Behandlung April 2022",
+ "Gesundheit/Optik Klar/2021_brille.pdf": "Optik Klar Rechnung Brille mit Sehwerten",
+ "Garten/Parzelle 12/Pacht/2023_pacht.pdf": "Kleingartenverein Sonnental Pachtrechnung 2023 Parzelle 12",
+ "Garten/Parzelle 12/Wasser/2023_wasser.pdf": "Kleingartenverein Sonnental Wasserabrechnung 2023 Zaehler W-551",
+ "Geraete/Kueche/2020_backofen.pdf": "Elektro Blitz Garantieschein Backofen Seriennummer BO-9001",
+ "Geraete/Buero/2022_drucker.pdf": "Technikhaus Garantieschein Drucker Seriennummer PR-3000",
+ "Reisen/2023 Norwegen/2023-02_buchung.pdf": "Fjordreisen Buchungsbestaetigung NO-551 Juli 2023",
+ "Reisen/2024 Portugal/2024-01_buchung.pdf": "Sonnenflug Buchungsbestaetigung PT-808 September 2024",
+})
+DOCS4 = [
+ ("Praxis Dr. Sommer\nLaborwerte vom 05.06.2024, Cholesterin und Blutzucker", "Gesundheit/Praxis Sommer/Befunde"),
+ ("Praxis Dr. Sommer\nRechnung ueber aerztliche Leistungen, Juni 2024, 64,20 EUR", "Gesundheit/Praxis Sommer/Rechnungen"),
+ ("Kleingartenverein Sonnental\nPachtrechnung 2024", "Garten/Parzelle 12/Pacht"),
+ ("Kleingartenverein Sonnental\nZaehler W-551, Jahresverbrauch 2024: 18 m3, 41,00 EUR", "Garten/Parzelle 12/Wasser"),
+ ("Hersteller-Service\nReparaturbericht zum Geraet mit Seriennummer BO-9001, Heizstab getauscht", "Geraete/Kueche"),
+ ("Hersteller-Service\nAustauschgeraet zu Seriennummer PR-3000 versandt", "Geraete/Buero"),
+ ("Sonnenflug\nAenderung der Abflugzeit, Buchung PT-808", "Reisen/2024 Portugal"),
+ ("Fjordreisen\nErstattung zur Buchung NO-551, 120,00 EUR", "Reisen/2023 Norwegen"),
+]
 def patch(client):
     import sortai.vault_tools as V
     if "flat" in sys.argv: V.Vault.overview = lambda self: self.list_folder(".")
@@ -105,7 +127,7 @@ def main():
             return r
         client._openai.chat.completions.create = spy
         ok = []; times = []
-        for i, (text, want) in enumerate(DOCS + DOCS2 + DOCS3):
+        for i, (text, want) in enumerate(DOCS4 if "only4" in sys.argv else DOCS + DOCS2 + DOCS3 + DOCS4):
             src = root / "in" / f"doc{i}.pdf"; pdf(src, text); usage.clear(); t = time.time()
             try:
                 folder, name, _, steps = P.Pipeline(cfg, client).run(src); got = folder.relative_to(vault).as_posix()
@@ -116,5 +138,5 @@ def main():
             for s in steps[1:]: print("     ", s["answer"][:150], "|", s["reasoning"][:200].replace("\n", " "))
             sys.stdout.flush()
         get = getattr(client, "loaded_context_length", None)
-        print(f"RESULT {sum(ok[:12])}/12 first set, {sum(ok[12:24])}/12 second set, {sum(ok[24:])}/8 third set, avg {sum(times)/len(times):.0f}s, loaded context {get() if get else 'n/a'}")
+        print(f"RESULT {sum(ok[:12])}/12 first set, {sum(ok[12:24])}/12 second set, {sum(ok[24:32])}/8 third set, {sum(ok[32:])}/8 fourth set (only4: counted as first set), avg {sum(times)/len(times):.0f}s, loaded context {get() if get else 'n/a'}")
 if __name__ == "__main__": main()
