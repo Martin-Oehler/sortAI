@@ -35,6 +35,20 @@ folder_description_filename = "folder-description.md"
 # How many sub-folders to show as a preview for each listed folder (0 = disable).
 subfolder_preview_count = 5
 
+[startup]
+# Only used by the Windows tray app (autostart). If your inbox or archive lives
+# on a drive that mounts late — an encrypted volume (Cryptomator), a network
+# share, a cloud-sync folder — the tray icon appears immediately and waits for
+# it instead of failing at logon.
+#
+# Seconds to wait before giving up; 0 = wait forever (the default, since an
+# encrypted vault may need a password typed by hand). After giving up, the tray
+# icon stays alive with a "Retry now" menu item.
+wait_timeout = 0
+
+# Seconds between existence checks while waiting.
+wait_interval = 5
+
 [lm_studio]
 # Base URL of your LM Studio server.
 base_url = "http://localhost:1234"

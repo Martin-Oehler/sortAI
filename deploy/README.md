@@ -12,6 +12,11 @@ All methods log to `logs/dashboard.log` inside the project folder.
 Runs the dashboard as a background app with a system tray icon — no console
 window, no Task Scheduler. The tray menu has **Open Dashboard** and **Quit**.
 
+If your `archive` or `inbox` lives on a drive that mounts after logon (an
+encrypted Cryptomator volume, a network share, a cloud-sync folder), the tray
+handles the race itself — see *Late-mounting drives* below. Do **not** add a
+startup delay to the shortcut.
+
 **1. Install the tray extras** (into the project venv):
 
 ```bat
@@ -45,6 +50,29 @@ powershell -ExecutionPolicy Bypass -File deploy\windows\uninstall-autostart.ps1
 
 This removes the Startup shortcut; quit a running instance via the tray
 menu's **Quit**.
+
+**Late-mounting drives**
+
+At logon the tray app can start before an encrypted or network drive is
+available. Rather than failing, it shows the icon immediately with the tooltip
+*"waiting for archive…"* and **Open Dashboard** disabled, polls for the
+configured `inbox` and `archive`, then starts the dashboard and inbox watcher as
+soon as both exist. Each check is logged to `logs\dashboard.log`:
+
+```
+INFO sortai.tray: waiting for Z:\ (0s elapsed)
+INFO sortai.tray: waiting for Z:\ (30s elapsed)
+INFO sortai.tray: dashboard serving at http://localhost:8765 (watching …)
+```
+
+It waits indefinitely by default, since unlocking a vault may need a password
+typed by hand. To bound it, set `[startup] wait_timeout` (seconds) in
+`config/config.toml`; when it expires the icon stays alive and offers **Retry
+now**. `wait_interval` controls the poll cadence (default 5 s). The flags
+`--wait-timeout`, `--wait-interval` and `--no-wait` override the config for
+one-off runs. If the inbox disappears while the dashboard is running, the inbox
+watcher logs it, waits for the inbox to return (without a time limit) and then
+resumes.
 
 ---
 

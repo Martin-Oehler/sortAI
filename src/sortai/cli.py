@@ -279,7 +279,10 @@ def watch_inbox(ctx: click.Context, once: bool, verbose: bool, review_mode: bool
     if once:
         watcher.run_once()
     else:
-        watcher.watch()
+        try:
+            watcher.watch()
+        except FileNotFoundError as exc:
+            raise click.ClickException(str(exc)) from exc
 
 
 @main.command("dashboard")
