@@ -238,7 +238,8 @@ def serve(args: argparse.Namespace) -> None:
     _start_stub(state)
     config = str(box / "config.toml")
     if args.tray:
-        cmd = [sys.executable, "-m", "sortai.tray", "--config", config, "--log-file", str(box / "logs" / "dashboard.log")]
+        cmd = [sys.executable, "-m", "sortai.tray", "--no-message-box", "--config", config]
+        cmd += ["--log-file", str(box / "logs" / "dashboard.log")]
     else:
         cmd = [sys.executable, "-m", "sortai", "--config", config, "dashboard", "--no-browser"]
         cmd += [] if args.no_watch else ["--watch"]

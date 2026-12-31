@@ -45,9 +45,6 @@ PYTHONPATH="$PWD/src" $PY -m pytest tests/ -q
 ```
 
 Without `PYTHONPATH`, a worktree or clone silently tests the main checkout's code.
-In a fresh worktree or clone, ten tests in `test_cli.py` fail because git does not
-track the empty archive folders. Create them there first:
-`mkdir -p tests/fixtures/archive/{bank,invoices}`.
 
 ## 3. Create the sandbox
 
