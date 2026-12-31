@@ -229,7 +229,7 @@ TEMPLATE = "{{memory}}\nDOC {{document_text}}\nSUM {{summary}}\n{{folder_listing
 
 
 def _file_turn(folder: str, filename: str = "name") -> ChatTurn:
-    args = {"reason": "fits", "folder": folder, "filename": filename}
+    args = {"analysis": "fits", "folder": folder, "filename": filename}
     return ChatTurn("", [ToolCall("c1", "file_document", args)])
 
 
@@ -277,12 +277,13 @@ class TestRun:
     def test_document_inside_the_archive_is_hidden_from_the_model(self, tmp_path: Path):
         (tmp_path / "answer.pdf").write_bytes(b"%PDF")
         (tmp_path / "other.pdf").write_bytes(b"%PDF")
-        client = _client(_file_turn("."))
+        look = ChatTurn("", [ToolCall("c0", "list_folder", {"analysis": "", "path": "."})])
+        client = _client(look, _file_turn("."))
 
         _, _, _, interactions = _run(make_config(tmp_path), client, tmp_path / "answer.pdf")
 
-        assert "other.pdf" in interactions[1]["prompt"]
-        assert "answer.pdf" not in interactions[1]["prompt"]
+        assert "other.pdf" in interactions[2]["prompt"]
+        assert "answer.pdf" not in interactions[2]["prompt"]
 
     def test_no_decision_is_a_classification_error(self, tmp_path: Path):
         client = _client(*[ChatTurn("no idea", [])] * 30)

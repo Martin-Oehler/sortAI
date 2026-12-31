@@ -245,7 +245,7 @@ The test set is a plain JSON file — commit it to track accuracy changes over t
 
 ## How the model explores the archive
 
-The model starts with the document, its summary and the content of the archive root. Then it works with three tools, all limited to the archive:
+The model starts with the document, its summary and the upper levels of the folder tree, as many as fit into 4000 characters. Then it works with three tools, all limited to the archive:
 
 | Tool | What it does |
 |------|--------------|

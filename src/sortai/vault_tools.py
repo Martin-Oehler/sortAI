@@ -118,6 +118,42 @@ class Vault:
     # Tools
     # ------------------------------------------------------------------
 
+    def overview(self) -> str:
+        """The folder tree from the root, as many levels deep as fit into the size limit."""
+        best = self._tree(1)
+        depth = 1
+        while best is not None:
+            deeper = self._tree(depth + 1)
+            if deeper == best:
+                return "All folders of the archive:\n" + ("\n".join(best) or "(none)")
+            if deeper is None:
+                note = "Deeper folders are not shown, use list_folder to see them."
+                return f"The top {depth} folder levels of the archive. {note}\n" + "\n".join(best)
+            best, depth = deeper, depth + 1
+        return self.list_folder(".")
+
+    def _tree(self, depth: int) -> list[str] | None:
+        """Indented folder lines down to *depth*, or None if they get too long."""
+        lines: list[str] = []
+        used = 0
+
+        def walk(folder: Path, level: int) -> bool:
+            nonlocal used
+            visible = {p.name for p in self._entries(folder, dirs=True)}
+            for info in list_children_with_info(folder, self._description_filename, 0):
+                if info.name not in visible:
+                    continue
+                line = "  " * level + _folder_line(info)
+                used += len(line) + 1
+                if used > _MAX_LISTING_CHARS:
+                    return False
+                lines.append(line)
+                if level + 1 < depth and not walk(folder / info.name, level + 1):
+                    return False
+            return True
+
+        return lines if walk(self.root, 0) else None
+
     def list_folder(self, raw: str) -> str:
         folder = self.resolve_folder(raw)
         visible = {p.name for p in self._entries(folder, dirs=True)}
@@ -145,7 +181,10 @@ class Vault:
 
     def read_file(self, raw: str) -> str:
         parent, _, name = raw.strip().replace("\\", "/").rstrip("/").rpartition("/")
-        path = self._child(self.resolve_folder(parent), name, dirs=False)
+        folder = self.resolve_folder(parent)
+        path = self._child(folder, name, dirs=False)
+        if path is None and (not name or self._child(folder, name, dirs=True)):
+            raise VaultError(f"'{raw}' is a folder, not a file.\n{self.list_folder(raw)}")
         if path is None:
             raise VaultError(f"There is no file '{raw}'. Use a path made of a listed folder and a listed file name.")
         try:

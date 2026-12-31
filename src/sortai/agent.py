@@ -31,6 +31,12 @@ _USE_A_TOOL = (
 )
 
 
+# Room to think before each decision: a forced tool call leaves the model no other place for it.
+# LM Studio writes arguments in alphabetical order, so this name has to sort before the others.
+_ANALYSIS = "analysis"
+_NEXT_STEP = "One sentence: what you know so far, which folders are still possible, and what you want to find out."
+
+
 def _tool(name: str, description: str, properties: dict) -> dict:
     return {
         "type": "function",
@@ -51,7 +57,7 @@ _FILE_DOCUMENT = _tool(
     "file_document",
     "Final step: file the document in an existing folder under a new name. Ends the task.",
     {
-        "reason": "One or two sentences on why this folder fits better than the alternatives.",
+        _ANALYSIS: "One or two sentences on why this folder fits better than the alternatives you looked at.",
         "folder": "Existing folder, as a path from the archive root, e.g. 'bank/statements'. '.' is the root.",
         "filename": "New file name without extension, e.g. '2024-03-31_bank_statement'.",
     },
@@ -60,12 +66,12 @@ _TOOLS = [
     _tool(
         "list_folder",
         "List the sub-folders and files of an archive folder.",
-        {"path": "Path from the archive root, e.g. 'bank/statements'. '.' is the root."},
+        {_ANALYSIS: _NEXT_STEP, "path": "Path from the archive root, e.g. 'bank/statements'. '.' is the root."},
     ),
     _tool(
         "read_file",
         "Read the beginning of a file in the archive, to see what kind of documents a folder holds.",
-        {"path": "File path from the archive root, e.g. 'bank/statements/2024-01-31_statement.pdf'."},
+        {_ANALYSIS: _NEXT_STEP, "path": "File path from the archive root, e.g. 'bank/statements/2024-01-31_statement.pdf'."},
     ),
     _FILE_DOCUMENT,
 ]
@@ -148,8 +154,8 @@ class FilingAgent:
         })
         for call in turn.tool_calls:
             args = call.arguments
-            shown = ", ".join(f"{k}={v!r}" for k, v in args.items() if k != "reason")
-            self._steps.append(AgentStep(seen, f"{call.name}({shown})", args.get("reason") or turn.content))
+            shown = ", ".join(f"{k}={v!r}" for k, v in args.items() if k != _ANALYSIS)
+            self._steps.append(AgentStep(seen, f"{call.name}({shown})", args[_ANALYSIS] or turn.content))
             try:
                 if call.name == "file_document":
                     if not args["filename"].strip():

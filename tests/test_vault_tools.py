@@ -92,7 +92,33 @@ class TestListFolder:
         assert "- f099/" in listing
 
 
+class TestOverview:
+    def test_small_archive_is_shown_completely(self, root: Path):
+        assert Vault(root).overview() == (
+            "All folders of the archive:\n- Verträge/\n- bank/ — Bank mail.\n  - statements/"
+        )
+
+    def test_large_archive_is_cut_at_a_whole_level(self, root: Path):
+        for i in range(300):
+            (root / "bank" / "statements" / f"customer_{i:03}").mkdir()
+        overview = Vault(root).overview()
+        assert overview.startswith("The top 2 folder levels")
+        assert "statements/" in overview and "customer_" not in overview
+
+    def test_empty_archive(self, tmp_path: Path):
+        assert "(none)" in Vault(tmp_path).overview()
+
+    def test_very_wide_archive_falls_back_to_the_listing(self, root: Path):
+        for i in range(400):
+            (root / f"folder_{i:03}").mkdir()
+        assert "more folders not shown" in Vault(root).overview()
+
+
 class TestReadFile:
+    def test_folder_instead_of_file_shows_what_is_in_it(self, root: Path):
+        with pytest.raises(VaultError, match="(?s)is a folder.*note.txt"):
+            Vault(root).read_file("bank/")
+
     def test_text_file(self, root: Path):
         assert Vault(root).read_file("bank/note.txt") == "Beginning of bank/note.txt:\na note"
 

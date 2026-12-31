@@ -34,12 +34,12 @@ class ScriptedClient:
 _ids = iter(range(10_000))
 
 
-def call(name: str, content: str = "", **args) -> ChatTurn:
-    return ChatTurn(content, [ToolCall(f"c{next(_ids)}", name, args)])
+def call(name: str, analysis: str = "", **args) -> ChatTurn:
+    return ChatTurn("", [ToolCall(f"c{next(_ids)}", name, {"analysis": analysis, **args})])
 
 
 def file(folder: str, filename: str = "name") -> ChatTurn:
-    return call("file_document", reason="fits", folder=folder, filename=filename)
+    return call("file_document", "fits", folder=folder, filename=filename)
 
 
 @pytest.fixture
@@ -83,8 +83,8 @@ def test_invalid_folder_is_reported_back(vault: Vault):
 @pytest.mark.parametrize("broken", [
     ChatTurn("I think it is the bank.", []),
     ChatTurn("", [ToolCall("x", "list_folder", None)]),
-    ChatTurn("", [ToolCall("x", "list_folder", {"folder": "bank"})]),
-    ChatTurn("", [ToolCall("x", "delete_file", {"path": "bank"})]),
+    ChatTurn("", [ToolCall("x", "list_folder", {"analysis": "", "folder": "bank"})]),
+    ChatTurn("", [ToolCall("x", "delete_file", {"analysis": "", "path": "bank"})]),
 ])
 def test_broken_calls_are_not_replayed(vault: Vault, broken: ChatTurn):
     client = ScriptedClient(broken, file("bank"))

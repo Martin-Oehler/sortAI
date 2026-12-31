@@ -72,9 +72,9 @@ def stub_tool_call(messages: list) -> dict:
     folders = tuple(hinted.split("/")) if hinted else folders
     opened = sum(m["role"] == "tool" for m in messages)
     if opened < len(folders):
-        return {"name": "list_folder", "arguments": {"path": "/".join(folders[: opened + 1])}}
+        return {"name": "list_folder", "arguments": {"analysis": "stub", "path": "/".join(folders[: opened + 1])}}
     return {"name": "file_document", "arguments": {
-        "reason": "stub", "folder": "/".join(folders) or ".", "filename": filename,
+        "analysis": "stub", "folder": "/".join(folders) or ".", "filename": filename,
     }}
 
 

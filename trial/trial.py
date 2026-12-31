@@ -50,6 +50,30 @@ DOCS = [
  ("TechSol GmbH\nGehaltsabrechnung Februar 2024\nAuszahlungsbetrag 2.950,00 EUR", "Arbeit/TechSol/Gehalt"),
  ("Funkel Mobilfunk\nRechnung Februar 2024\nTarif Flex, Betrag 14,99 EUR", "Rechnungen/Telefon"),
 ]
+# Written after the first trial and before any run, to see whether changes carry over.
+DOCS2 = [
+ ("Dr. Huber Zahnarztpraxis\nHeil- und Kostenplan Krone\nZur Einreichung bei Merkur Krankenkasse, Bewilligung liegt bei", "Versicherungen/Merkur Krankenkasse/Leistungen"),
+ ("Merkur Krankenkasse\nIhr neuer Beitragssatz ab 01.01.2025", "Versicherungen/Merkur Krankenkasse/Beitraege"),
+ ("Autohaus Reiter\nRechnung vom 04.09.2024\nBremsen vorne, F-AB 123, 380,00 EUR", "Auto/Golf/Werkstatt"),
+ ("Alba Versicherung\nSchadenmeldung zum Vertrag HR-2210\nWasserschaden am 03.03.2024", "Versicherungen/Alba/Vertrag A"),
+ ("Alba Versicherung\nBedingungen zum Vertrag HV-100, gueltig ab 2025", "Versicherungen/Alba/Haftpflicht"),
+ ("Alba Versicherung\nKostenzusage fuer Ihren Anwalt, Vertrag RS-8800", "Versicherungen/Alba/Vertrag B"),
+ ("Stadtwerke\nAbschlagsplan Strom 2025\nVerbrauchsstelle Seestrasse 9", "Wohnen/Ferienwohnung Seeblick/Strom"),
+ ("Gemeinde\nGrundsteuerbescheid 2024\nObjekt Seestrasse 9", "Wohnen/Ferienwohnung Seeblick/Grundsteuer"),
+ ("Hausverwaltung Kern\nErhoehung der Miete zum 01.07.2024, Lindenweg 3", "Wohnen/Lindenweg 3/Miete"),
+ ("Finanzamt\nBescheid fuer 2023 ueber Einkommensteuer\nErstattung 312,00 EUR", "Steuern/2023"),
+ ("Sparfuchs Bank\nDepotauszug zum 31.12.2024, Depot 99", "Bank/Sparfuchs/Depot"),
+ ("Elektro Blitz\nRechnung Geschirrspueler vom 11.05.2024", "Rechnungen/Einkaeufe"),
+]
+def patch(client):
+    import sortai.vault_tools as V
+    if "flat" in sys.argv: V.Vault.overview = lambda self: self.list_folder(".")
+    if "auto" in sys.argv:
+        create = client._openai.chat.completions.create
+        def auto(**kw):
+            if "tool_choice" in kw and len(kw["tools"]) > 1: kw["tool_choice"] = "auto"
+            return create(**kw)
+        client._openai.chat.completions.create = auto
 def main():
     with tempfile.TemporaryDirectory(prefix="sortai-trial-") as tmp:
         root = Path(tmp); vault = root / "archive"
@@ -58,6 +82,7 @@ def main():
         cfg = Config(inbox=root / "in", archive=vault, prompts_dir=checkout / "prompts", log_file=root / "x.jsonl", dry_run=True,
                      lm_studio=LMStudioConfig(model="google/gemma-4-e4b", model_ttl=300))
         client = LMStudioClient.from_config(cfg)
+        if len(sys.argv) > 2: patch(client)
         usage = []
         create = client._openai.chat.completions.create
         def spy(**kw):
@@ -65,17 +90,17 @@ def main():
             if r.usage: usage.append((r.usage.prompt_tokens, r.usage.completion_tokens, r.choices[0].finish_reason))
             return r
         client._openai.chat.completions.create = spy
-        ok = 0; times = []
-        for i, (text, want) in enumerate(DOCS):
+        ok = []; times = []
+        for i, (text, want) in enumerate(DOCS + DOCS2):
             src = root / "in" / f"doc{i}.pdf"; pdf(src, text); usage.clear(); t = time.time()
             try:
                 folder, name, _, steps = P.Pipeline(cfg, client).run(src); got = folder.relative_to(vault).as_posix()
             except Exception as e:
                 got, name, steps = f"{type(e).__name__}: {str(e)[:300]}", "-", []
-            times.append(time.time() - t); ok += got == want
+            times.append(time.time() - t); ok.append(got == want)
             print(f"{'OK ' if got == want else 'BAD'} doc{i} want={want} got={got} name={name} {times[-1]:.0f}s max_prompt={max((u[0] for u in usage), default=0)} replies={[u[1:] for u in usage]}")
             for s in steps[1:]: print("     ", s["answer"][:150], "|", s["reasoning"][:200].replace("\n", " "))
             sys.stdout.flush()
         get = getattr(client, "loaded_context_length", None)
-        print(f"RESULT {ok}/{len(DOCS)} exact, avg {sum(times)/len(times):.0f}s, loaded context {get() if get else 'n/a'}")
+        print(f"RESULT {sum(ok[:12])}/12 first set, {sum(ok[12:])}/12 second set, avg {sum(times)/len(times):.0f}s, loaded context {get() if get else 'n/a'}")
 if __name__ == "__main__": main()

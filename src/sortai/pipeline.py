@@ -154,7 +154,7 @@ class Pipeline:
             memory = (load_memory_text(cfg.memory_path) or "").strip()
         prompt = render(
             load_prompt(cfg.prompts_dir, "agent"),
-            folder_listing=vault.list_folder("."),
+            folder_listing=vault.overview(),
             summary=summary,
             document_text=_document_value(text, images),
             memory=f"Rules learned from earlier corrections (apply them when relevant):\n\n{memory}" if memory else None,
