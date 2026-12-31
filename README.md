@@ -269,6 +269,8 @@ Run with verbose output and coverage:
 pytest tests/ -v --cov=src/sortai
 ```
 
+The tests need no LLM and no existing archive. They also run on every pull request, on Linux and Windows.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
