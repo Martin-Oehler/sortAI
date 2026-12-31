@@ -115,9 +115,23 @@ class TestOverview:
 
 
 class TestReadFile:
-    def test_folder_instead_of_file_shows_what_is_in_it(self, root: Path):
-        with pytest.raises(VaultError, match="(?s)is a folder.*note.txt"):
-            Vault(root).read_file("bank/")
+    def test_folder_shows_the_beginning_of_its_last_files(self, root: Path):
+        for i in range(5):
+            (root / "Verträge" / f"{i}.txt").write_text(f"text {i} " + "x" * 2000, encoding="utf-8")
+        text = Vault(root).read_file("Verträge/")
+        assert text.startswith("3 of 5 files in Verträge:")
+        assert "text 4" in text and "text 2" in text and "text 1" not in text
+        assert len(text) < 1800
+
+    def test_unreadable_file_does_not_hide_the_others(self, root: Path):
+        (root / "bank" / "broken.pdf").write_bytes(b"no pdf")
+        text = Vault(root).read_file("bank")
+        assert "a note" in text and "cannot be read" in text
+        assert "Bank mail." not in text  # the folder description is not a document
+
+    def test_folder_without_files(self, root: Path):
+        with pytest.raises(VaultError, match="no files to read"):
+            Vault(root).read_file("bank/statements")
 
     def test_text_file(self, root: Path):
         assert Vault(root).read_file("bank/note.txt") == "Beginning of bank/note.txt:\na note"
@@ -142,7 +156,7 @@ class TestReadFile:
         with pytest.raises(VaultError):
             Vault(root).read_file(name)
 
-    @pytest.mark.parametrize("raw", ["bank/missing.pdf", "../outside/secret.txt", "bank", ""])
+    @pytest.mark.parametrize("raw", ["bank/missing.pdf", "../outside/secret.txt", ""])
     def test_other_paths_are_refused(self, root: Path, raw: str):
         with pytest.raises(VaultError):
             Vault(root).read_file(raw)

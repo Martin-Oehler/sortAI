@@ -65,15 +65,29 @@ DOCS2 = [
  ("Sparfuchs Bank\nDepotauszug zum 31.12.2024, Depot 99", "Bank/Sparfuchs/Depot"),
  ("Elektro Blitz\nRechnung Geschirrspueler vom 11.05.2024", "Rechnungen/Einkaeufe"),
 ]
+# Third set with its own folders, written before any run of the version that reads whole folders.
+VAULT.update({
+ "Verein/Turnverein/Mitglied 1/2020_aufnahme.pdf": "Turnverein Eiche Aufnahmebestaetigung Mitgliedsnummer 3301 Anna Brenner",
+ "Verein/Turnverein/Mitglied 2/2021_aufnahme.pdf": "Turnverein Eiche Aufnahmebestaetigung Mitgliedsnummer 4177 Jonas Brenner",
+ "Kredite/Darlehen alt/2015_vertrag.pdf": "Hausbau Kasse Darlehensvertrag Nummer D-15-009",
+ "Kredite/Darlehen neu/2022_vertrag.pdf": "Hausbau Kasse Darlehensvertrag Nummer D-22-310",
+ "Internet/Anschluss 1/2021_auftrag.pdf": "Netzwerk Nord Auftragsbestaetigung Kundennummer 70012 Lindenweg 3",
+ "Internet/Anschluss 2/2023_auftrag.pdf": "Netzwerk Nord Auftragsbestaetigung Kundennummer 70955 Seestrasse 9",
+ "Schule/Berufskolleg/2010_zeugnis.pdf": "Berufskolleg Abschlusszeugnis Jonathan Brenner",
+})
+DOCS3 = [
+ ("Turnverein Eiche\nBeitragsrechnung 2024\nMitgliedsnummer 4177", "Verein/Turnverein/Mitglied 2"),
+ ("Turnverein Eiche\nEhrung fuer Anna Brenner, 2024", "Verein/Turnverein/Mitglied 1"),
+ ("Hausbau Kasse\nJahreskontoauszug 2024 zum Darlehen D-15-009", "Kredite/Darlehen alt"),
+ ("Hausbau Kasse\nZinsanpassung zum Darlehen D-22-310 ab 2025", "Kredite/Darlehen neu"),
+ ("Netzwerk Nord\nRechnung Mai 2024\nKundennummer 70955", "Internet/Anschluss 2"),
+ ("Netzwerk Nord\nStoerungsmeldung vom 02.02.2024, Anschluss Lindenweg 3", "Internet/Anschluss 1"),
+ ("Berufskolleg\nBeglaubigte Zeugnisabschrift 2024 fuer Jonathan Brenner", "Schule/Berufskolleg"),
+ ("Funkel Mobilfunk\nVertragsverlaengerung Tarif Flex vom 10.10.2024", "Rechnungen/Telefon"),
+]
 def patch(client):
     import sortai.vault_tools as V
     if "flat" in sys.argv: V.Vault.overview = lambda self: self.list_folder(".")
-    if "auto" in sys.argv:
-        create = client._openai.chat.completions.create
-        def auto(**kw):
-            if "tool_choice" in kw and len(kw["tools"]) > 1: kw["tool_choice"] = "auto"
-            return create(**kw)
-        client._openai.chat.completions.create = auto
 def main():
     with tempfile.TemporaryDirectory(prefix="sortai-trial-") as tmp:
         root = Path(tmp); vault = root / "archive"
@@ -91,7 +105,7 @@ def main():
             return r
         client._openai.chat.completions.create = spy
         ok = []; times = []
-        for i, (text, want) in enumerate(DOCS + DOCS2):
+        for i, (text, want) in enumerate(DOCS + DOCS2 + DOCS3):
             src = root / "in" / f"doc{i}.pdf"; pdf(src, text); usage.clear(); t = time.time()
             try:
                 folder, name, _, steps = P.Pipeline(cfg, client).run(src); got = folder.relative_to(vault).as_posix()
@@ -102,5 +116,5 @@ def main():
             for s in steps[1:]: print("     ", s["answer"][:150], "|", s["reasoning"][:200].replace("\n", " "))
             sys.stdout.flush()
         get = getattr(client, "loaded_context_length", None)
-        print(f"RESULT {sum(ok[:12])}/12 first set, {sum(ok[12:])}/12 second set, avg {sum(times)/len(times):.0f}s, loaded context {get() if get else 'n/a'}")
+        print(f"RESULT {sum(ok[:12])}/12 first set, {sum(ok[12:24])}/12 second set, {sum(ok[24:])}/8 third set, avg {sum(times)/len(times):.0f}s, loaded context {get() if get else 'n/a'}")
 if __name__ == "__main__": main()

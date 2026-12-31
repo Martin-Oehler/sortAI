@@ -19,7 +19,9 @@ _MAX_LISTING_CHARS = 4000
 _MAX_FILES_SHOWN = 20
 _MAX_EXCERPT_CHARS = 1500
 _MAX_EXCERPT_PAGES = 3
+_FILES_PER_FOLDER = 3
 _TEXT_SUFFIXES = {".txt", ".md"}
+_MEMORY_FILENAME = "classification-memory.md"
 
 
 class VaultError(Exception):
@@ -167,8 +169,7 @@ class Vault:
             lines = [f"- {i.name}/" for i in infos]  # names matter more than details
         folders = _cut(lines, _MAX_LISTING_CHARS, "folders")
 
-        internal = {self._description_filename, "classification-memory.md"}
-        names = [f"- {p.name}" for p in self._entries(folder, dirs=False) if p.name not in internal]
+        names = [f"- {p.name}" for p in self._entries(folder, dirs=False) if self._is_document(p)]
         files = names[:_MAX_FILES_SHOWN]
         if len(names) > len(files):
             files.append(f"… {len(names) - len(files)} more files not shown")
@@ -180,13 +181,35 @@ class Vault:
         ])
 
     def read_file(self, raw: str) -> str:
+        """The beginning of a file, or of a few files if *raw* is a folder.
+
+        Small models often pass a folder to find out what it holds, so that works too.
+        """
         parent, _, name = raw.strip().replace("\\", "/").rstrip("/").rpartition("/")
         folder = self.resolve_folder(parent)
         path = self._child(folder, name, dirs=False)
-        if path is None and (not name or self._child(folder, name, dirs=True)):
-            raise VaultError(f"'{raw}' is a folder, not a file.\n{self.list_folder(raw)}")
-        if path is None:
-            raise VaultError(f"There is no file '{raw}'. Use a path made of a listed folder and a listed file name.")
+        if path is not None:
+            return self._beginning(path, _MAX_EXCERPT_CHARS)
+        if name in ("", ".") or self._child(folder, name, dirs=True):
+            return self._read_folder(self.resolve_folder(raw))
+        raise VaultError(f"There is no file '{raw}'. {self.list_folder(parent)}")
+
+    def _read_folder(self, folder: Path) -> str:
+        files = [p for p in self._entries(folder, dirs=False) if self._is_document(p)]
+        if not files:
+            raise VaultError(f"This folder holds no files to read.\n{self.list_folder(self.relative(folder))}")
+        parts = []
+        for path in files[-_FILES_PER_FOLDER:]:  # names often start with a date, so these are the newest
+            try:
+                parts.append(self._beginning(path, _MAX_EXCERPT_CHARS // _FILES_PER_FOLDER))
+            except VaultError as exc:
+                parts.append(f"{self.relative(path)}: {exc}")
+        return "\n\n".join([f"{len(parts)} of {len(files)} files in {self.relative(folder)}:", *parts])
+
+    def _is_document(self, path: Path) -> bool:
+        return path.name not in (self._description_filename, _MEMORY_FILENAME)
+
+    def _beginning(self, path: Path, limit: int) -> str:
         try:
             text = self._excerpt(path)
         except VaultError:
@@ -195,8 +218,8 @@ class Vault:
             raise VaultError("This file cannot be read.") from exc
         if not text.strip():
             raise VaultError("This file has no readable text, it may be a scan.")
-        if len(text) > _MAX_EXCERPT_CHARS:
-            text = text[:_MAX_EXCERPT_CHARS] + "\n…[truncated]"
+        if len(text) > limit:
+            text = text[:limit] + "\n…[truncated]"
         return f"Beginning of {self.relative(path)}:\n{text}"
 
     @staticmethod

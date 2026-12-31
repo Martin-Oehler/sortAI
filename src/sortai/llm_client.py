@@ -164,13 +164,19 @@ class LMStudioClient:
         content = response.choices[0].message.content or ""
         return LLMResponse(content=content, reasoning="")
 
-    def chat(self, messages: list[dict], tools: list[dict], max_tokens: Optional[int] = None) -> ChatTurn:
-        """One turn of a conversation in which the model has to call at least one of *tools*."""
+    def chat(
+        self,
+        messages: list[dict],
+        tools: list[dict],
+        max_tokens: Optional[int] = None,
+        force_tool: bool = False,
+    ) -> ChatTurn:
+        """One turn of a conversation with *tools*. *force_tool* rules out a plain text answer."""
         response = self._openai.chat.completions.create(
             model=self.model_name,
             messages=messages,
             tools=tools,
-            tool_choice="required",
+            tool_choice="required" if force_tool else "auto",
             temperature=self.temperature,
             max_tokens=max_tokens or self.max_tokens,
             **({"extra_body": {"ttl": self.ttl}} if self.ttl is not None else {}),

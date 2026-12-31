@@ -31,7 +31,7 @@ _USE_A_TOOL = (
 )
 
 
-# Room to think before each decision: a forced tool call leaves the model no other place for it.
+# A short explanation before each decision, also shown in the dashboard.
 # LM Studio writes arguments in alphabetical order, so this name has to sort before the others.
 _ANALYSIS = "analysis"
 _NEXT_STEP = "One sentence: what you know so far, which folders are still possible, and what you want to find out."
@@ -70,8 +70,8 @@ _TOOLS = [
     ),
     _tool(
         "read_file",
-        "Read the beginning of a file in the archive, to see what kind of documents a folder holds.",
-        {_ANALYSIS: _NEXT_STEP, "path": "File path from the archive root, e.g. 'bank/statements/2024-01-31_statement.pdf'."},
+        "Read the beginning of a file in the archive, or of up to 3 files if the path is a folder.",
+        {_ANALYSIS: _NEXT_STEP, "path": "Path of a file or folder from the archive root, e.g. 'bank/statements/2024-01-31_statement.pdf'."},
     ),
     _FILE_DOCUMENT,
 ]
@@ -203,7 +203,10 @@ class FilingAgent:
     def _ask(self, tools: list[dict]) -> ChatTurn:
         self._make_room(tools)
         chars, image_tokens = self._size(tools)
-        turn = self.client.chat(self._messages, tools, max_tokens=self._max_reply)
+        # Forcing a call also stops Gemma from reasoning first, so only force the final decision.
+        turn = self.client.chat(
+            self._messages, tools, max_tokens=self._max_reply, force_tool=len(tools) == 1
+        )
         if turn.prompt_tokens and turn.prompt_tokens > image_tokens:
             measured = chars / (turn.prompt_tokens - image_tokens)
             self._chars_per_token = min(max(measured, 1.5), 4.0)

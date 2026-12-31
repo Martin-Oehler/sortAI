@@ -278,7 +278,7 @@ class TestChat:
         client = _make_client(tmp_path, ttl=300)
         client._openai.chat.completions.create.return_value = _chat_response('{"path": "bank"}')
 
-        turn = client.chat([{"role": "user", "content": "hi"}], [{"type": "function"}], max_tokens=99)
+        turn = client.chat([{"role": "user", "content": "hi"}], [{"type": "function"}], max_tokens=99, force_tool=True)
 
         sent = client._openai.chat.completions.create.call_args.kwargs
         assert sent["tool_choice"] == "required"
@@ -286,6 +286,12 @@ class TestChat:
         assert sent["extra_body"] == {"ttl": 300}
         assert (turn.content, turn.prompt_tokens) == ("", 123)
         assert (turn.tool_calls[0].name, turn.tool_calls[0].arguments) == ("list_folder", {"path": "bank"})
+
+    def test_model_may_choose_by_default(self, tmp_path: Path) -> None:
+        client = _make_client(tmp_path)
+        client._openai.chat.completions.create.return_value = _chat_response("{}")
+        client.chat([], [])
+        assert client._openai.chat.completions.create.call_args.kwargs["tool_choice"] == "auto"
 
     @pytest.mark.parametrize("arguments", ['{"path": "ba', "[]", ""])
     def test_malformed_arguments_become_none(self, tmp_path: Path, arguments: str) -> None:

@@ -25,9 +25,9 @@ class ScriptedClient:
     def loaded_context_length(self) -> int | None:
         return self.loaded
 
-    def chat(self, messages, tools, max_tokens):
+    def chat(self, messages, tools, max_tokens, force_tool):
         names = [t["function"]["name"] for t in tools]
-        self.requests.append({"messages": copy.deepcopy(messages), "tools": names, "max_tokens": max_tokens})
+        self.requests.append({"messages": copy.deepcopy(messages), "tools": names, "forced": force_tool, "max_tokens": max_tokens})
         return self.turns.pop(0)
 
 
@@ -98,6 +98,7 @@ def test_has_to_decide_on_the_last_turn(vault: Vault):
     client = ScriptedClient(call("list_folder", path="bank"), call("list_folder", path="invoices"), file("invoices"))
     FilingAgent(client, vault, max_turns=3).run("PROMPT")
     assert [len(r["tools"]) for r in client.requests] == [3, 3, 1]
+    assert [r["forced"] for r in client.requests] == [False, False, True]
 
 
 def test_repeated_calls_end_the_exploration(vault: Vault):

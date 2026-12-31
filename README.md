@@ -250,7 +250,7 @@ The model starts with the document, its summary and the upper levels of the fold
 | Tool | What it does |
 |------|--------------|
 | `list_folder` | Shows the sub-folders and up to 20 files of a folder |
-| `read_file` | Shows the beginning of a PDF, txt or md file |
+| `read_file` | Shows the beginning of a PDF, txt or md file, or of up to 3 files in a folder |
 | `file_document` | Ends the task with a folder and a filename |
 
 None of them changes anything on disk, and the model cannot create folders. After `max_agent_turns` turns (default: 15), or when it keeps repeating itself, it has to decide. If it still names no valid folder, the document is logged as an error and stays where it is. The dashboard shows every step, including the file names and excerpts the model saw.
