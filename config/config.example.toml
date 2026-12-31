@@ -49,6 +49,12 @@ wait_timeout = 0
 # Seconds between existence checks while waiting.
 wait_interval = 5
 
+[benchmark]
+# Folder for the private data of 'sortai benchmark'. It holds copies of real
+# documents, so if your archive is on an encrypted drive, put it there too.
+# It must be named "sortai-benchmark" and be outside the archive and this repository.
+# dir = "C:/Users/Martin/Documents/sortai-benchmark"
+
 [lm_studio]
 # Base URL of your LM Studio server.
 base_url = "http://localhost:1234"

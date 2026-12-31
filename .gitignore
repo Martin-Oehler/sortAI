@@ -1,6 +1,7 @@
 plans/
 .claude/*
 !.claude/skills/
+!.claude/settings.json
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
@@ -213,3 +214,9 @@ __marimo__/
 # sortAI
 logs/
 config/config.toml
+
+# Private: names and content of real documents
+sortai-benchmark/
+*test_set*.json
+*_results_*.json
+*_history.json

@@ -18,6 +18,12 @@ a tray app that sorts real documents.
   `--config` they use `config/config.toml`, which is production.
 - Do not use `tests/config/config.toml` either. Its data folders are test
   fixtures, but its `logs/` holds the production log and review queue.
+- Real documents are private: their content, file names and folder names must never
+  reach you. Do not open production's logs, queue, inbox or archive, or LM Studio's logs.
+- The only command you may run on real documents is `sortai benchmark run`, `score` or
+  `compare`, because it prints nothing but scores. See "Benchmark" in the README. If a run
+  fails or scores badly, reproduce the problem with made-up documents in a sandbox. Never
+  look into the benchmark folder, and never change the code to print or save more.
 - Never stop, restart or reinstall production. Stop only what you started, with
   `stop`. Do not kill processes by name.
 - Never run `pip install` in the production `.venv`. If a change needs new
@@ -79,7 +85,8 @@ $PY $SB run $B log
 
 Any `sortai` arguments work after the sandbox path, for example
 `run $B --dry-run process ...` or `run $B watch --once`. For `validate`, write
-the test set into `$B`.
+the test set into `$B`. For `validate` and `benchmark`, first copy the samples into
+folders of `$B/archive`. The benchmark's private folder is then `$B/benchmark`.
 
 Expected with the stub, and what a good real run should come close to:
 
@@ -130,10 +137,10 @@ $PY $SB destroy $B
 
 `check` compares size and modification time of the production config, logs, queue,
 inbox, staging, rejected and memory files with `create`, and whether the production
-dashboard is still up. If it reports a change, look at the end of
-`logs/dashboard.log` in the main checkout. Production may have sorted a real
-document in the meantime, or the user may have reviewed one. If neither explains
-it, tell the user, and do not try to repair it yourself.
+dashboard is still up. It names only the kind of file that changed, because file names
+are private. Changed logs or waiting documents are expected if production sorted a real
+document in the meantime, or the user reviewed one. Do not open the logs to find out.
+Tell the user what changed, and do not try to repair it yourself.
 
 ## 7. Report
 

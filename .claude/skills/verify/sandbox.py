@@ -8,6 +8,7 @@ temporary folder. The code and prompts come from the checkout this script is in.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -128,7 +129,8 @@ def _check_isolated(box: Path) -> None:
     """The config may have been edited for a test; every data path must stay inside."""
     raw = tomllib.loads((box / "config.toml").read_text(encoding="utf-8"))
     dash = raw["dashboard"]
-    for path in (raw["inbox"], raw["archive"], raw["log_file"], dash["staging_dir"], dash["rejected_dir"]):
+    benchmark = raw.get("benchmark", {}).get("dir", "")  # a missing one resolves to the sandbox itself
+    for path in (raw["inbox"], raw["archive"], raw["log_file"], dash["staging_dir"], dash["rejected_dir"], benchmark):
         if not (box / path).resolve().is_relative_to(box):
             sys.exit(f"Refusing to run: {path} in {box / 'config.toml'} is outside the sandbox")
 
@@ -155,7 +157,10 @@ def _production_root() -> Path:
 
 
 def _snapshot(root: Path) -> "dict | None":
-    """Size and mtime of what production writes. Reads metadata only."""
+    """Size and mtime of what production writes. Reads metadata only.
+
+    File names of real documents are private, so they are only kept as hashes.
+    """
     config = root / "config" / "config.toml"
     if not config.is_file():
         return None
@@ -172,10 +177,12 @@ def _snapshot(root: Path) -> "dict | None":
         if folder.is_dir():
             files += [p for p in folder.iterdir() if p.is_file()]
     seen = {}
+    known = {config: "config", root / raw["archive"] / "classification-memory.md": "memory"}
     for path in files:
         if path.exists() and not path.name.startswith("dashboard.log"):
             stat = path.stat()
-            seen[str(path)] = [stat.st_size, stat.st_mtime_ns]
+            area = known.get(path) or ("logs" if path.parent == logs else "documents waiting in inbox, staging or rejected")
+            seen[f"{area} {hashlib.sha256(str(path).encode()).hexdigest()}"] = [stat.st_size, stat.st_mtime_ns]
     return {"files": seen, "dashboard_up": _listening(dash.get("port", 8765))}
 
 
@@ -188,6 +195,7 @@ def create(args: argparse.Namespace) -> None:
     for folder, description in ARCHIVE.items():
         (box / "archive" / folder).mkdir(parents=True)
         (box / "archive" / folder / "folder-description.md").write_text(description, encoding="utf-8")
+    (box / "archive" / ".made-up-documents").touch()  # lets Claude run 'validate' and 'benchmark'
     for name in SAMPLES:  # from git, so moved or edited fixtures do not matter
         pdf = subprocess.run(
             ["git", "show", f"HEAD:tests/fixtures/inbox/{name}"], cwd=REPO, capture_output=True, check=True
@@ -207,6 +215,7 @@ def create(args: argparse.Namespace) -> None:
         f'prompts_dir = "{(REPO / "prompts").as_posix()}"\nlog_file = "{b}/logs/sortai.jsonl"\n'
         f'review_mode = {"false" if args.no_review else "true"}\n\n'
         f"[lm_studio]\n{llm}\n"
+        f'[benchmark]\ndir = "{b}/benchmark"\n\n'
         f'[dashboard]\nport = {port}\nauto_open_browser = false\n'
         f'staging_dir = "{b}/review"\nrejected_dir = "{b}/rejected"\n',
         encoding="utf-8",
@@ -292,8 +301,9 @@ def check(args: argparse.Namespace) -> None:
     old, new = before["files"], after["files"]
     changed = sorted(p for p in old.keys() | new.keys() if old.get(p) != new.get(p))
     print(f"Compared {len(new)} production files. Dashboard up before/now: {before['dashboard_up']}/{after['dashboard_up']}")
-    for path in changed:
-        print(f"CHANGED {path}")
+    areas = [entry.rpartition(" ")[0] for entry in changed]
+    for area in sorted(set(areas)):
+        print(f"CHANGED {area}: {areas.count(area)} file(s)")
     if changed or before["dashboard_up"] != after["dashboard_up"]:
         sys.exit("Production changed since 'create'. Find out whether it was production itself (see SKILL.md)")
     print("Production unchanged.")

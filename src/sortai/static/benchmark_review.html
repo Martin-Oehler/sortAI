@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sortAI benchmark review</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: flex; font: 15px/1.5 system-ui, sans-serif; color: #1f2933; background: #f5f7fa; }
+  aside { width: 430px; padding: 20px; overflow-y: auto; }
+  iframe { flex: 1; border: 0; border-left: 1px solid #cbd2d9; background: #fff; }
+  h1 { font-size: 18px; margin: 0; }
+  h2 { font-size: 13px; color: #52606d; margin: 18px 0 2px; font-weight: 600; }
+  .folder { font-weight: 600; overflow-wrap: anywhere; }
+  button { display: block; width: 100%; margin: 8px 0; padding: 10px 12px; text-align: left; font: inherit;
+           border: 1px solid #9aa5b1; border-radius: 6px; background: #fff; cursor: pointer; }
+  button:hover:not(:disabled) { background: #e4e7eb; }
+  button:disabled { opacity: .45; cursor: default; }
+  .row { display: flex; gap: 8px; margin-top: 20px; }
+  .row button { text-align: center; }
+  details { margin-top: 18px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<aside>
+  <h1 id="title"></h1>
+  <div id="item">
+    <h2>Expected folder</h2><div class="folder" id="accepted"></div>
+    <h2>sortAI chose</h2><div class="folder" id="folder"></div>
+    <h2>Which is right?</h2>
+    <button data-verdict="wrong">Only the expected folder (sortAI is wrong)</button>
+    <button data-verdict="also_correct">Both are fine</button>
+    <button data-verdict="only_correct">Only sortAI's folder (the archive is wrong)</button>
+    <details><summary>sortAI's summary and reasons</summary><p id="summary"></p><ol id="reasons"></ol></details>
+  </div>
+  <div class="row">
+    <button id="skip">Skip</button>
+    <button id="undo">Undo last</button>
+    <button id="done">Done</button>
+  </div>
+  <p id="error" role="alert"></p>
+</aside>
+<iframe id="pdf" title="Document"></iframe>
+<script>
+  const $ = id => document.getElementById(id);
+  let items = [], position = 0, shown = null;
+
+  function show(data) {
+    items = data.items;
+    if (position >= items.length) position = 0;
+    $("undo").disabled = !data.can_undo;
+    $("skip").disabled = items.length < 2;
+    const item = items[position];
+    $("item").hidden = $("pdf").hidden = !item;
+    $("title").textContent = item ? `${items.length} to judge` : "All judged. Press Done.";
+    if (!item) { shown = null; return; }
+    $("accepted").textContent = item.accepted.join("  or  ");
+    $("folder").textContent = item.folder === "." ? "(none, it stayed at the top)" : item.folder;
+    $("summary").textContent = item.summary;
+    $("reasons").replaceChildren(...item.reasons.map(text => {
+      const li = document.createElement("li");
+      li.textContent = text;
+      return li;
+    }));
+    if (shown !== item.document) $("pdf").src = "pdf/" + item.document;
+    shown = item.document;
+  }
+
+  async function call(path, body) {
+    $("error").textContent = "";
+    try {
+      const response = await fetch(path, path === "items" ? {} : {
+        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {}),
+      });
+      if (!response.ok) throw new Error();
+      return await response.json();
+    } catch {
+      $("error").textContent = "That did not work. Is 'sortai benchmark review' still running?";
+    }
+  }
+
+  const update = async (path, body) => { const data = await call(path, body); if (data) show(data); };
+  document.querySelectorAll("[data-verdict]").forEach(button => button.addEventListener("click", () => {
+    const item = items[position];
+    update("verdict", {document: item.document, folder: item.folder, verdict: button.dataset.verdict});
+  }));
+  $("skip").addEventListener("click", () => { position = (position + 1) % items.length; show({items, can_undo: !$("undo").disabled}); });
+  $("undo").addEventListener("click", () => update("undo"));
+  $("done").addEventListener("click", async () => {
+    if (await call("done")) document.body.textContent = "Saved. You can close this tab.";
+  });
+  update("items");
+</script>
+</body>
+</html>

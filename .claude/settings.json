@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(//**/sortai-benchmark/**)",
+      "Edit(//**/sortai-benchmark/**)",
+      "Bash(*sortai-benchmark*)",
+      "PowerShell(*sortai-benchmark*)",
+      "Read(//**/sortAI/logs/**)",
+      "Read(~/.lmstudio/server-logs/**)",
+      "Read(~/.lmstudio/conversations/**)"
+    ]
+  }
+}
