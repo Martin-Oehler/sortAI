@@ -76,6 +76,7 @@ def show_config(ctx: click.Context) -> None:
     table.add_row("dashboard.staging_dir", str(cfg.dashboard.staging_dir))
     table.add_row("dashboard.rejected_dir", str(cfg.dashboard.rejected_dir))
     table.add_row("dashboard.port", str(cfg.dashboard.port))
+    table.add_row("benchmark.dir", str(cfg.benchmark_dir))
     table.add_row("dashboard.auto_open_browser", str(cfg.dashboard.auto_open_browser))
 
     console.print(table)
@@ -345,8 +346,20 @@ def start_dashboard(
 # ---------------------------------------------------------------------------
 
 @main.group("validate")
-def validate_group() -> None:
-    """Validate pipeline accuracy against ground-truth sorted documents."""
+@click.pass_context
+def validate_group(ctx: click.Context) -> None:
+    """Validate pipeline accuracy against ground-truth sorted documents.
+
+    Prints names and content of the documents. 'sortai benchmark' prints only scores.
+    """
+    from sortai.benchmark_privacy import BenchmarkError, is_made_up, refuse_claude, started_by_claude
+
+    if started_by_claude():
+        cfg = _load_config(ctx.obj["config_path"], ctx.obj["dry_run"], ctx.obj["review_mode"])
+        try:
+            refuse_claude(is_made_up(cfg.archive))
+        except BenchmarkError as exc:
+            raise click.ClickException(str(exc)) from None
 
 
 @validate_group.command("sample")
@@ -458,3 +471,90 @@ def validate_run(ctx: click.Context, test_set_file: Path, verbose: bool) -> None
     })
     history_path.write_text(_json.dumps(history, indent=2, ensure_ascii=False), encoding="utf-8")
     console.print(f"[dim]History updated:[/dim]  {history_path}")
+
+
+# ---------------------------------------------------------------------------
+# Benchmark command group
+# ---------------------------------------------------------------------------
+
+@main.group("benchmark")
+def benchmark_group() -> None:
+    """Measure sorting quality on private documents, printing only scores."""
+
+
+def _module(name: str):
+    """Import late, so that even warnings of imported libraries are kept private."""
+    from importlib import import_module
+
+    return import_module(f"sortai.{name}")
+
+
+def _run_benchmark(ctx: click.Context, action, *, needs_archive: bool = False) -> None:
+    """Run action(cfg, say) so that nothing but its numbers reaches the terminal."""
+    from sortai.benchmark_privacy import BenchmarkError, run_privately
+    from sortai.config import Config
+
+    cfg = None
+
+    def load() -> "Path | None":
+        nonlocal cfg
+        try:
+            cfg = Config.load(ctx.obj["config_path"], require_paths=needs_archive)
+        except Exception as exc:  # its text quotes paths
+            raise BenchmarkError(
+                "The config could not be loaded. The owner can run 'sortai config' to see why."
+            ) from exc
+        folder = cfg.benchmark_dir
+        return folder / "private-output.log" if folder and folder.is_dir() else None
+
+    raise SystemExit(run_privately(load, lambda say: action(cfg, say)))
+
+
+@benchmark_group.command("setup")
+@click.option("-n", "count", default=100, show_default=True, type=click.IntRange(min=10), help="Number of PDFs.")
+@click.option("--names-only", is_flag=True, default=False, help="Save disk space: copy only the names of the other documents.")
+@click.pass_context
+def benchmark_setup(ctx: click.Context, count: int, names_only: bool) -> None:
+    """Freeze a random set of PDFs and a copy of the archive around them. Owner only."""
+    _run_benchmark(ctx, lambda cfg, say: _module("benchmark").setup(cfg, say, count, names_only), needs_archive=True)
+
+
+@benchmark_group.command("refresh")
+@click.option("--names-only", is_flag=True, default=False, help="Save disk space: copy only the names of the other documents.")
+@click.pass_context
+def benchmark_refresh(ctx: click.Context, names_only: bool) -> None:
+    """Make a new version of the set after reorganizing the archive. Owner only."""
+    _run_benchmark(ctx, lambda cfg, say: _module("benchmark").refresh(cfg, say, names_only), needs_archive=True)
+
+
+@benchmark_group.command("review")
+@click.pass_context
+def benchmark_review(ctx: click.Context) -> None:
+    """Judge the answers that differ from the archive, in the browser. Owner only."""
+    _run_benchmark(ctx, lambda cfg, say: _module("benchmark_review").review(cfg, say))
+
+
+@benchmark_group.command("run")
+@click.option("--repeat", default=1, show_default=True, type=click.IntRange(1, 10), help="Sort the set several times to see how much scores vary.")
+@click.option("--final", is_flag=True, default=False, help="Use the held-back documents. Owner only.")
+@click.pass_context
+def benchmark_run(ctx: click.Context, repeat: int, final: bool) -> None:
+    """Sort the frozen set with the current code and print the scores."""
+    _run_benchmark(ctx, lambda cfg, say: _module("benchmark").run(cfg, say, repeat, final))
+
+
+@benchmark_group.command("score")
+@click.argument("run", type=int)
+@click.pass_context
+def benchmark_score(ctx: click.Context, run: int) -> None:
+    """Print the scores of a finished RUN again, using the latest verdicts."""
+    _run_benchmark(ctx, lambda cfg, say: _module("benchmark").score(cfg, say, run))
+
+
+@benchmark_group.command("compare")
+@click.argument("first", type=int)
+@click.argument("second", type=int)
+@click.pass_context
+def benchmark_compare(ctx: click.Context, first: int, second: int) -> None:
+    """Count the documents that run SECOND sorts better or worse than run FIRST."""
+    _run_benchmark(ctx, lambda cfg, say: _module("benchmark").compare(cfg, say, first, second))

@@ -86,6 +86,7 @@ class Pipeline:
         self.client = client
         self.verbose = verbose
         self._console = Console()
+        self.stage = "reading"  # what run() is doing, to tell where it failed
 
     def _log_exchange(self, stage: str, prompt: str, response: str, reasoning: str = "") -> None:
         _log_exchange(self._console, stage, prompt, response, reasoning)
@@ -230,13 +231,17 @@ class Pipeline:
 
     def run(self, pdf_path: Path, user_hint: str | None = None) -> tuple[Path, str, str, list[StageInteraction]]:
         """Run all three stages and return (target_folder, filename, summary, interactions)."""
+        self.stage = "reading"
         if self.config.lm_studio.use_vision:
             images = render_pages(pdf_path, self.config.lm_studio.vision_max_pages)
             text = ""
         else:
             images = None
             text = extract_text(pdf_path)
+        self.stage = "summarizing"
         summary, s1 = self.summarize(text, user_hint, images=images)
+        self.stage = "navigating"
         target_folder, s2 = self.navigate_to_folder(text, summary, user_hint, images=images)
+        self.stage = "naming"
         filename, s3 = self.choose_filename(text, summary, target_folder, user_hint, images=images)
         return target_folder, filename, summary, s1 + s2 + s3

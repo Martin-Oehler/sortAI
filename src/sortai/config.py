@@ -51,6 +51,7 @@ class Config:
     lm_studio: LMStudioConfig = field(default_factory=LMStudioConfig)
     dashboard: DashboardConfig = field(default_factory=DashboardConfig)
     startup: StartupConfig = field(default_factory=StartupConfig)
+    benchmark_dir: Optional[Path] = None  # private data of 'sortai benchmark'
 
     # ------------------------------------------------------------------
     # Derived paths
@@ -122,6 +123,8 @@ class Config:
             auto_open_browser=rv_raw.get("auto_open_browser", True),
         )
 
+        benchmark_dir = raw.get("benchmark", {}).get("dir")
+
         cfg = cls(
             inbox=Path(raw["inbox"]),
             archive=Path(raw["archive"]),
@@ -136,6 +139,7 @@ class Config:
             lm_studio=lms,
             dashboard=dashboard,
             startup=startup,
+            benchmark_dir=Path(benchmark_dir) if benchmark_dir else None,
         )
         cfg._validate(require_paths=require_paths)
         return cfg

@@ -85,6 +85,12 @@ sortai [--config FILE] [--dry-run] [--review] COMMAND
 | `sortai report` | Regenerate the HTML audit report |
 | `sortai validate sample OUTPUT [-n N]` | Sample N PDFs from archive into a test set file |
 | `sortai validate run TEST_SET_FILE [--verbose]` | Run the pipeline against a test set and score accuracy |
+| `sortai benchmark setup [-n N]` | Freeze a private benchmark set (owner only) |
+| `sortai benchmark run [--repeat N] [--final]` | Sort the frozen set and print only scores |
+| `sortai benchmark score RUN` | Print a run's scores again, with the latest verdicts |
+| `sortai benchmark compare FIRST SECOND` | Count documents sorted better or worse in the second run |
+| `sortai benchmark review` | Judge disagreements in the browser (owner only) |
+| `sortai benchmark refresh` | Update the set after reorganizing the archive (owner only) |
 
 **Examples**
 
@@ -239,7 +245,73 @@ sortai validate run test_set.json
 # Accuracy: 42/50 (84.0%) exact  |  47/50 (94.0%) partial  |  0 error(s)
 ```
 
-The test set is a plain JSON file — commit it to track accuracy changes over time, or use it to compare different models and prompt configurations.
+The test set and the results hold file names, folder names and document summaries, so never commit them. For Claude, `validate` only runs on made-up documents. To track quality over time, use the benchmark.
+
+## Benchmark
+
+`sortai benchmark` measures sorting quality on your real documents without showing them to anyone. An AI agent can start a run to measure a change, and it sees only scores.
+
+### Set it up once
+
+1. Choose a folder named `sortai-benchmark` outside the archive and outside this repository, and enter it in `config/config.toml`. It will hold a copy of your archive, so if your archive is on an encrypted drive, put it there too.
+   ```toml
+   [benchmark]
+   dir = "D:/private/sortai-benchmark"
+   ```
+2. Run these in your own terminal. A run takes as long as sorting that many documents.
+   ```bash
+   sortai benchmark setup            # picks 100 random PDFs, about 70 for tuning and 30 held back
+   sortai benchmark run --repeat 2   # the baseline, twice to see how much scores vary
+   sortai benchmark review           # judge the answers that differ from your archive
+   sortai benchmark score 1          # the baseline with your verdicts
+   ```
+
+`setup` first says how much space the copy takes. `--names-only` copies only the names of the other documents. That is enough for the current sorting, but not for a mode in which the model opens other files.
+
+### Measure a change
+
+```bash
+sortai benchmark run
+sortai benchmark compare 1 2     # run 1 against run 2, document by document
+```
+
+Run it from the checkout with the change, because code comes from the installed or `PYTHONPATH` checkout and prompts from the current directory. For a worktree, pass the main checkout's config:
+
+```bash
+PYTHONPATH="$PWD/src" python -m sortai --config /path/to/main/config/config.toml benchmark run
+```
+
+The scores are also saved in `benchmark-results/`. That file holds only what is printed, but this repository may be public, so commit it only if you want the scores to be.
+
+| Score | Meaning |
+|-------|---------|
+| `correct` | An accepted folder |
+| `near` | On the right branch, but too high or too deep |
+| `wrong` | Another branch |
+| `no_result` | sortAI gave up or failed. The `failed_` lines count where and why |
+| `disagreements_not_reviewed` | Answers without your verdict. Until you review them, the real score may be higher |
+
+`--final` uses the held-back documents. Use it rarely, for example before merging, so that sortAI isn't tuned to them. `final_runs_so_far` counts these runs.
+
+### Reorganizing the archive
+
+The set is a snapshot of the archive, with the folder descriptions and the classification memory. Moving or renaming things in the archive doesn't affect it. When you want to measure against the new structure, run `sortai benchmark refresh`. It finds the same documents by their content, takes over their new folders and as many of your verdicts as possible, and saves a new version of the set. Changed folder descriptions and memory rules also only count after a refresh. Scores of different versions aren't comparable, so run the baseline again.
+
+The model doesn't see where a benchmark document is filed: the copies have numbers as names, and the snapshot leaves out the documents themselves and exact copies of them. Two hints can remain: a memory rule that sortAI learned from one of these documents, and a second version of a document that isn't an exact copy, such as another scan.
+
+### What protects your documents
+
+By design:
+
+- The benchmark commands print only fixed sentences with numbers, and a fixed list of settings such as the model name. Everything else, including error texts and output of libraries, goes to `private-output.log` in the benchmark folder.
+- `setup`, `refresh`, `review` and `run --final` refuse to run in a Claude Code shell.
+- The review page is only reachable from your PC, at a secret address that is not printed.
+
+Only rules, which a session could get around:
+
+- `.claude/settings.json` denies Claude's file tools and commands that name the `sortai-benchmark` folder. It doesn't stop a script that reads the folder without naming it, or sessions in other projects. For those, copy the `deny` list to `~/.claude/settings.json`.
+- An agent that changes sortAI's code could make a run save or send more. `claude.md` forbids it. Read changes to `benchmark*.py` with that in mind.
+- Your archive, the sortAI logs and LM Studio's logs hold document content, too. Any program running under your account can read them.
 
 ## Giving the LLM more context
 
