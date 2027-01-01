@@ -5,8 +5,8 @@ Automatically sort PDFs into an existing folder hierarchy using a locally-runnin
 ## How it works
 
 1. **Extract** — reads the text content of a PDF
-2. **Navigate** — traverses your archive folder tree to find the best target
-3. **Name** — generates a descriptive filename
+2. **Summarize** — describes the document in a few sentences
+3. **Explore** — opens folders and reads neighbouring files with tool calls, until it has found the best folder and a filename that fits there
 4. **Move** — places the file
 
 An LM Studio server provides the local LLM.
@@ -47,6 +47,8 @@ cp config/config.example.toml config/config.toml
    sortai ping
    ```
    You should see the model load and a short response from the LLM.
+
+The model needs tool calling (a hammer badge in LM Studio). It explores the archive in one conversation, so give it room: set its **Context Length** in LM Studio's default settings for the model to 16384 or more if your graphics memory allows it. With less, sortAI drops the oldest folder listings from the conversation when it gets full. The `sortai` config cannot set this while `model_ttl` is set.
 
 ### Configuration
 
@@ -241,9 +243,24 @@ sortai validate run test_set.json
 
 The test set is a plain JSON file — commit it to track accuracy changes over time, or use it to compare different models and prompt configurations.
 
+## How the model explores the archive
+
+The model starts with the document, its summary and the upper levels of the folder tree, as many as fit into 4000 characters. It also gets a list of existing files that share unusual words with the document. Then it works with four tools, all limited to the archive:
+
+| Tool | What it does |
+|------|--------------|
+| `search` | Finds files by words in their name or text, and shows the folders with the best matches |
+| `list_folder` | Shows the sub-folders and up to 20 files of a folder |
+| `read_file` | Shows the beginning of a PDF, txt or md file, or of up to 3 files in a folder |
+| `file_document` | Ends the task with a folder and a filename |
+
+The first time the model wants to file into a folder that it has not seen, or into one with sub-folders, it gets the content of that folder instead and has to confirm or choose again. The search reads the first pages of every file in the archive. The text stays in memory and is never written to disk, so the first document after a start takes longer. Scans without a text layer are only found by their name.
+
+None of the tools changes anything on disk, and the model cannot create folders. After `max_agent_turns` turns (default: 15), or when it keeps repeating itself, it has to decide. If it still names no valid folder, the document is logged as an error and stays where it is. The dashboard shows every step, including the file names and excerpts the model saw.
+
 ## Giving the LLM more context
 
-By default the LLM sees only the names of available sub-folders at each navigation step. Two optional mechanisms provide richer context:
+For each listed folder, the LLM sees its name. Two optional mechanisms provide richer context:
 
 ### Subfolder previews
 

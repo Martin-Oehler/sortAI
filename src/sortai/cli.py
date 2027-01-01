@@ -62,7 +62,7 @@ def show_config(ctx: click.Context) -> None:
     table.add_row("log_file", str(cfg.log_file))
     table.add_row("dry_run", str(cfg.dry_run))
     table.add_row("review_mode", str(cfg.review_mode))
-    table.add_row("max_navigate_depth", str(cfg.max_navigate_depth))
+    table.add_row("max_agent_turns", str(cfg.max_agent_turns))
     table.add_row("folder_description_filename", cfg.folder_description_filename)
     table.add_row("subfolder_preview_count", str(cfg.subfolder_preview_count))
     table.add_row("lm_studio.base_url", cfg.lm_studio.base_url)

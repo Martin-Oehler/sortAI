@@ -45,7 +45,7 @@ class Config:
     dry_run: bool = False
     review_mode: bool = False
     enable_memory: bool = True
-    max_navigate_depth: int = 10
+    max_agent_turns: int = 15
     folder_description_filename: str = "folder-description.md"
     subfolder_preview_count: int = 5
     lm_studio: LMStudioConfig = field(default_factory=LMStudioConfig)
@@ -130,7 +130,7 @@ class Config:
             dry_run=raw.get("dry_run", False),
             review_mode=raw.get("review_mode", False),
             enable_memory=raw.get("enable_memory", True),
-            max_navigate_depth=raw.get("max_navigate_depth", 10),
+            max_agent_turns=raw.get("max_agent_turns", 15),
             folder_description_filename=raw.get("folder_description_filename", "folder-description.md"),
             subfolder_preview_count=raw.get("subfolder_preview_count", 5),
             lm_studio=lms,
@@ -155,6 +155,8 @@ class Config:
         errors = []
         if not self.lm_studio.model:
             errors.append("lm_studio.model must be set")
+        if self.max_agent_turns < 1:
+            errors.append(f"max_agent_turns must be at least 1: {self.max_agent_turns}")
         if self.startup.wait_interval <= 0:
             errors.append(
                 f"startup.wait_interval must be greater than 0: {self.startup.wait_interval}"

@@ -8,8 +8,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from sortai.config import Config, LMStudioConfig
-from sortai.llm_client import LLMResponse
-from sortai.pipeline import Pipeline, StageInteraction, _sanitize_filename
+from sortai.llm_client import ChatTurn, LLMResponse, ToolCall
+from sortai.pipeline import ClassificationError, Pipeline, _sanitize_filename
 
 
 # ---------------------------------------------------------------------------
@@ -29,7 +29,7 @@ def load_prompt(monkeypatch):
     return mock
 
 
-def make_config(archive: Path, max_navigate_depth: int = 10) -> Config:
+def make_config(archive: Path) -> Config:
     """Return a minimal Config whose archive points to *archive*."""
     cfg = Config.__new__(Config)
     cfg.inbox = archive
@@ -37,7 +37,7 @@ def make_config(archive: Path, max_navigate_depth: int = 10) -> Config:
     cfg.prompts_dir = Path("prompts")
     cfg.log_file = Path("logs/sortai.jsonl")
     cfg.dry_run = False
-    cfg.max_navigate_depth = max_navigate_depth
+    cfg.max_agent_turns = 15
     cfg.lm_studio = LMStudioConfig()
     cfg.folder_description_filename = "folder-description.md"
     cfg.subfolder_preview_count = 5
@@ -56,14 +56,6 @@ def _rj(data: dict) -> LLMResponse:
 
 def _summarize_resp(summary: str = "summary", reason: str = "", can_classify: bool = True) -> LLMResponse:
     return _rj({"can_classify": can_classify, "summary": summary, "reason": reason})
-
-
-def _navigate_resp(choice: str = ".", reasoning: str = "") -> LLMResponse:
-    return _rj({"reasoning": reasoning, "choice": choice})
-
-
-def _filename_resp(filename: str = "document", reasoning: str = "") -> LLMResponse:
-    return _rj({"reasoning": reasoning, "filename": filename})
 
 
 # ---------------------------------------------------------------------------
@@ -230,369 +222,70 @@ class TestSummarize:
 
 
 # ---------------------------------------------------------------------------
-# Pipeline.navigate_to_folder
+# Pipeline.explore_and_file and run
 # ---------------------------------------------------------------------------
 
-class TestNavigateToFolder:
-    def _make_archive(self, tmp_path: Path, structure: dict) -> Path:
-        """Create nested directories from a dict like {"a": {"b": {}}, "c": {}}."""
-        def _create(base: Path, tree: dict):
-            for name, subtree in tree.items():
-                child = base / name
-                child.mkdir()
-                _create(child, subtree)
-        _create(tmp_path, structure)
-        return tmp_path
-
-    def test_stops_at_leaf_node(self, tmp_path: Path, load_prompt):
-        """If the archive root is a leaf (no sub-dirs), returns root immediately."""
-        client = MagicMock()
-        load_prompt.return_value = "{{current_folder}}{{folder_listing}}{{summary}}{{document_text}}"
-        pipeline = Pipeline(make_config(tmp_path), client)
-
-        result, interactions = pipeline.navigate_to_folder("doc text", "summary")
-
-        assert result == tmp_path
-        client.complete_structured.assert_not_called()
-        assert interactions == []
-
-    def test_llm_returning_dot_stops_navigation(self, tmp_path: Path, load_prompt):
-        """LLM returning '.' means 'stay here'; loop breaks."""
-        self._make_archive(tmp_path, {"invoices": {}, "contracts": {}})
-        client = MagicMock()
-        load_prompt.return_value = "{{current_folder}}{{folder_listing}}{{summary}}{{document_text}}"
-        client.complete_structured.return_value = _navigate_resp(".")
-        pipeline = Pipeline(make_config(tmp_path), client)
-
-        result, interactions = pipeline.navigate_to_folder("doc", "sum")
-
-        assert result == tmp_path
-        client.complete_structured.assert_called_once()
-        assert len(interactions) == 1
-        assert interactions[0]["answer"] == "."
-
-    def test_llm_returning_invalid_name_raises(self, tmp_path: Path, load_prompt):
-        """LLM returning a folder not in the archive causes FileNotFoundError on next iteration.
-
-        In production, structured output constrains choices to valid children, so this
-        cannot happen. The test documents the raw behaviour.
-        """
-        self._make_archive(tmp_path, {"invoices": {}, "contracts": {}})
-        client = MagicMock()
-        load_prompt.return_value = "{{current_folder}}{{folder_listing}}{{summary}}{{document_text}}"
-        client.complete_structured.return_value = _navigate_resp("nonexistent_folder")
-        pipeline = Pipeline(make_config(tmp_path), client)
-
-        with pytest.raises(FileNotFoundError):
-            pipeline.navigate_to_folder("doc", "sum")
-
-    def test_follows_valid_path_one_level(self, tmp_path: Path, load_prompt):
-        """LLM choosing a valid child descends into it."""
-        self._make_archive(tmp_path, {"invoices": {}, "contracts": {}})
-        client = MagicMock()
-        load_prompt.return_value = "{{current_folder}}{{folder_listing}}{{summary}}{{document_text}}"
-        client.complete_structured.return_value = _navigate_resp("invoices")
-        pipeline = Pipeline(make_config(tmp_path), client)
-
-        result, _ = pipeline.navigate_to_folder("doc", "sum")
-
-        assert result == tmp_path / "invoices"
-
-    def test_follows_valid_path_multiple_levels(self, tmp_path: Path, load_prompt):
-        """LLM can descend multiple levels through the tree."""
-        self._make_archive(tmp_path, {"finance": {"invoices": {}, "receipts": {}}})
-        client = MagicMock()
-        load_prompt.return_value = "{{current_folder}}{{folder_listing}}{{summary}}{{document_text}}"
-        client.complete_structured.side_effect = [_navigate_resp("finance"), _navigate_resp("invoices")]
-        pipeline = Pipeline(make_config(tmp_path), client)
-
-        result, interactions = pipeline.navigate_to_folder("doc", "sum")
-
-        assert result == tmp_path / "finance" / "invoices"
-        assert client.complete_structured.call_count == 2
-        assert len(interactions) == 2
-        assert interactions[0]["step"] == 1
-        assert interactions[1]["step"] == 2
-
-    def test_respects_max_navigate_depth(self, tmp_path: Path, load_prompt):
-        """Navigation never exceeds max_navigate_depth iterations."""
-        # Build a deep chain: root/a/b/c/d/e (depth 5)
-        self._make_archive(tmp_path, {"a": {"b": {"c": {"d": {"e": {}}}}}})
-        client = MagicMock()
-        load_prompt.return_value = "{{current_folder}}{{folder_listing}}{{summary}}{{document_text}}"
-        # LLM always picks the first child it sees
-        client.complete_structured.side_effect = [
-            _navigate_resp(v) for v in ["a", "b", "c", "d", "e", "should_not_reach"]
-        ]
-        cfg = make_config(tmp_path, max_navigate_depth=3)
-        pipeline = Pipeline(cfg, client)
-
-        result, _ = pipeline.navigate_to_folder("doc", "sum")
-
-        # With depth=3 we can take at most 3 steps: root→a→b→c
-        assert client.complete_structured.call_count <= 3
-        assert result == tmp_path / "a" / "b" / "c"
-
-    def test_template_substitution_in_navigate_prompt(self, tmp_path: Path, load_prompt):
-        """navigate prompt receives correct substitutions."""
-        self._make_archive(tmp_path, {"docs": {}})
-        client = MagicMock()
-        template = "FOLDER:{{current_folder}} LIST:{{folder_listing}} SUM:{{summary}} TEXT:{{document_text}}"
-        load_prompt.return_value = template
-        client.complete_structured.return_value = _navigate_resp(".")
-        pipeline = Pipeline(make_config(tmp_path), client)
-
-        pipeline.navigate_to_folder("mytext", "mysum")
-
-        prompt_sent = client.complete_structured.call_args[0][0]
-        assert f"FOLDER:{tmp_path}" in prompt_sent
-        assert "LIST:- docs" in prompt_sent
-        assert "SUM:mysum" in prompt_sent
-        assert "TEXT:mytext" in prompt_sent
-
-    def test_interaction_stage_and_reasoning(self, tmp_path: Path, load_prompt):
-        self._make_archive(tmp_path, {"bank": {}})
-        client = MagicMock()
-        load_prompt.return_value = "{{current_folder}}{{folder_listing}}{{summary}}{{document_text}}"
-        client.complete_structured.return_value = _navigate_resp(".", reasoning="no deeper folder")
-        pipeline = Pipeline(make_config(tmp_path), client)
-
-        _, interactions = pipeline.navigate_to_folder("doc", "sum")
-
-        assert interactions[0]["stage"] == "navigate"
-        assert interactions[0]["reasoning"] == "no deeper folder"
+TEMPLATE = "{{memory}}\nDOC {{document_text}}\nSUM {{summary}}\n{{folder_listing}}\nHINT {{user_hint}}"
 
 
-# ---------------------------------------------------------------------------
-# Pipeline.choose_filename
-# ---------------------------------------------------------------------------
-
-class TestChooseFilename:
-    def test_uses_name_file_template(self, tmp_path: Path, load_prompt):
-        client = MagicMock()
-        load_prompt.return_value = "{{target_folder}}{{existing_files}}{{summary}}{{document_text}}"
-        client.complete_structured.return_value = _filename_resp("myfile")
-        pipeline = Pipeline(make_config(tmp_path), client)
-
-        pipeline.choose_filename("text", "sum", tmp_path)
-
-        load_prompt.assert_called_once_with(Path("prompts"), "name_file")
-
-    def test_template_substitution_correct(self, tmp_path: Path, load_prompt):
-        (tmp_path / "existing.pdf").write_bytes(b"%PDF")
-        client = MagicMock()
-        template = "FOLDER:{{target_folder}} FILES:{{existing_files}} SUM:{{summary}} TEXT:{{document_text}}"
-        load_prompt.return_value = template
-        client.complete_structured.return_value = _filename_resp("result")
-        pipeline = Pipeline(make_config(tmp_path), client)
-
-        pipeline.choose_filename("mytext", "mysum", tmp_path)
-
-        prompt_sent = client.complete_structured.call_args[0][0]
-        assert f"FOLDER:{tmp_path}" in prompt_sent
-        assert "FILES:- existing.pdf" in prompt_sent
-        assert "SUM:mysum" in prompt_sent
-        assert "TEXT:mytext" in prompt_sent
-
-    def test_empty_target_dir_shows_none(self, tmp_path: Path, load_prompt):
-        """An empty target directory shows '(none)' for existing files."""
-        client = MagicMock()
-        load_prompt.return_value = "{{existing_files}}"
-        client.complete_structured.return_value = _filename_resp("name")
-        pipeline = Pipeline(make_config(tmp_path), client)
-
-        pipeline.choose_filename("text", "sum", tmp_path)
-
-        prompt_sent = client.complete_structured.call_args[0][0]
-        assert "(none)" in prompt_sent
-
-    def test_nonexistent_target_dir_shows_none(self, tmp_path: Path, load_prompt):
-        """If target dir does not exist yet, existing_files is '(none)'."""
-        client = MagicMock()
-        load_prompt.return_value = "{{existing_files}}"
-        client.complete_structured.return_value = _filename_resp("name")
-        pipeline = Pipeline(make_config(tmp_path), client)
-
-        nonexistent = tmp_path / "new_folder"
-        pipeline.choose_filename("text", "sum", nonexistent)
-
-        prompt_sent = client.complete_structured.call_args[0][0]
-        assert "(none)" in prompt_sent
-
-    def test_sanitizes_llm_output(self, tmp_path: Path, load_prompt):
-        """choose_filename sanitizes the raw LLM response."""
-        client = MagicMock()
-        load_prompt.return_value = "{{document_text}}"
-        client.complete_structured.return_value = _filename_resp("  My Invoice File  ")
-        pipeline = Pipeline(make_config(tmp_path), client)
-
-        result, _ = pipeline.choose_filename("text", "sum", tmp_path)
-
-        assert result == "my_invoice_file.pdf"
-
-    def test_returns_pdf_extension(self, tmp_path: Path, load_prompt):
-        client = MagicMock()
-        load_prompt.return_value = "{{document_text}}"
-        client.complete_structured.return_value = _filename_resp("contract")
-        pipeline = Pipeline(make_config(tmp_path), client)
-
-        result, _ = pipeline.choose_filename("text", "sum", tmp_path)
-
-        assert result.endswith(".pdf")
-
-    def test_existing_files_capped_at_20(self, tmp_path: Path, load_prompt):
-        """At most 20 existing files are forwarded to the prompt."""
-        for i in range(25):
-            (tmp_path / f"file_{i:02d}.pdf").write_bytes(b"%PDF")
-        client = MagicMock()
-        load_prompt.return_value = "{{existing_files}}"
-        client.complete_structured.return_value = _filename_resp("name")
-        pipeline = Pipeline(make_config(tmp_path), client)
-
-        pipeline.choose_filename("text", "sum", tmp_path)
-
-        prompt_sent = client.complete_structured.call_args[0][0]
-        # Count bullet points; should be at most 20
-        bullets = [line for line in prompt_sent.splitlines() if line.startswith("- ")]
-        assert len(bullets) <= 20
-
-    def test_returns_interaction_with_correct_fields(self, tmp_path: Path, load_prompt):
-        client = MagicMock()
-        load_prompt.return_value = "{{document_text}}"
-        client.complete_structured.return_value = _filename_resp("my_file", reasoning="based on content")
-        pipeline = Pipeline(make_config(tmp_path), client)
-
-        _, interactions = pipeline.choose_filename("text", "sum", tmp_path)
-
-        assert len(interactions) == 1
-        ix = interactions[0]
-        assert ix["stage"] == "choose_filename"
-        assert ix["step"] == 1
-        assert ix["reasoning"] == "based on content"
+def _file_turn(folder: str, filename: str = "name") -> ChatTurn:
+    args = {"analysis": "fits", "folder": folder, "filename": filename}
+    return ChatTurn("", [ToolCall("c1", "file_document", args)])
 
 
-# ---------------------------------------------------------------------------
-# Pipeline.run
-# ---------------------------------------------------------------------------
+def _client(*turns: ChatTurn) -> MagicMock:
+    client = MagicMock(max_tokens=2048, context_length=None)
+    client.loaded_context_length.return_value = 8192
+    client.complete_structured.return_value = _summarize_resp("THE SUMMARY")
+    client.chat.side_effect = list(turns)
+    return client
+
+
+def _run(cfg: Config, client: MagicMock, pdf: Path, hint: str | None = None):
+    with patch("sortai.pipeline.extract_text", return_value="extracted text"):
+        return Pipeline(cfg, client).run(pdf, user_hint=hint)
+
 
 class TestRun:
-    def test_orchestrates_all_three_stages(self, tmp_path: Path, load_prompt):
-        """run() calls extract_text, summarize, navigate_to_folder, choose_filename."""
-        (tmp_path / "misc").mkdir()  # give navigate a folder so it calls the LLM
-        client = MagicMock()
-        load_prompt.return_value = "{{document_text}}{{summary}}{{current_folder}}{{folder_listing}}{{target_folder}}{{existing_files}}"
-        client.complete_structured.side_effect = [
-            _summarize_resp("the summary"),
-            _navigate_resp("."),
-            _filename_resp("filename"),
-        ]
-        cfg = make_config(tmp_path)
-        pipeline = Pipeline(cfg, client)
+    @pytest.fixture(autouse=True)
+    def template(self, load_prompt):
+        load_prompt.return_value = TEMPLATE
 
-        pdf_path = tmp_path / "test.pdf"
+    def test_returns_folder_filename_summary_and_interactions(self, tmp_path: Path):
+        (tmp_path / "bank").mkdir()
+        client = _client(_file_turn("bank", "2024_Brief.pdf"), _file_turn("bank", "2024_Brief.pdf"))
 
-        with patch("sortai.pipeline.extract_text", return_value="extracted text") as mock_extract:
-            target, name, summary, interactions = pipeline.run(pdf_path)
+        target, name, summary, interactions = _run(make_config(tmp_path), client, tmp_path / "x.pdf")
 
-        mock_extract.assert_called_once_with(pdf_path)
-        assert client.complete_structured.call_count == 3
-        assert isinstance(target, Path)
-        assert name.endswith(".pdf")
+        assert (target, name, summary) == (tmp_path / "bank", "2024_brief.pdf", "THE SUMMARY")
+        assert [ix["stage"] for ix in interactions] == ["summarize", "explore", "explore"]
+        assert interactions[1]["answer"] == "file_document(folder='bank', filename='2024_Brief.pdf')"
+        assert interactions[1]["reasoning"] == "fits"
 
-    def test_calls_extract_text_on_pdf_path(self, tmp_path: Path, load_prompt):
-        client = MagicMock()
-        load_prompt.return_value = "{{document_text}}{{summary}}{{current_folder}}{{folder_listing}}{{target_folder}}{{existing_files}}"
-        client.complete_structured.side_effect = [
-            _summarize_resp("result"),
-            _filename_resp("result"),
-        ]
-        pipeline = Pipeline(make_config(tmp_path), client)
+    def test_first_message_holds_document_summary_listing_hint_and_memory(self, tmp_path: Path):
+        (tmp_path / "bank").mkdir()
+        (tmp_path / "classification-memory.md").write_text("1. RULE", encoding="utf-8")
+        client = _client(_file_turn("bank"), _file_turn("bank"))
 
-        fake_pdf = tmp_path / "my.pdf"
+        _, _, _, interactions = _run(make_config(tmp_path), client, tmp_path / "x.pdf", hint="MY HINT")
 
-        with patch("sortai.pipeline.extract_text", return_value="text") as mock_extract:
-            pipeline.run(fake_pdf)
+        prompt = interactions[1]["prompt"]
+        for part in ("extracted text", "THE SUMMARY", "- bank/", "HINT MY HINT", "1. RULE"):
+            assert part in prompt
+        assert "classification-memory.md" not in prompt
 
-        mock_extract.assert_called_once_with(fake_pdf)
+    def test_document_inside_the_archive_is_hidden_from_the_model(self, tmp_path: Path):
+        (tmp_path / "answer.pdf").write_bytes(b"%PDF")
+        (tmp_path / "other.pdf").write_bytes(b"%PDF")
+        look = ChatTurn("", [ToolCall("c0", "list_folder", {"analysis": "", "path": "."})])
+        client = _client(look, _file_turn("."), _file_turn("."))
 
-    def test_returns_tuple_of_path_str_str_list(self, tmp_path: Path, load_prompt):
-        client = MagicMock()
-        load_prompt.return_value = "{{document_text}}{{summary}}{{current_folder}}{{folder_listing}}{{target_folder}}{{existing_files}}"
-        # archive has no subdirs → navigate makes 0 LLM calls; only summarize + filename
-        client.complete_structured.side_effect = [
-            _summarize_resp("summary"),
-            _filename_resp("name"),
-        ]
-        pipeline = Pipeline(make_config(tmp_path), client)
+        _, _, _, interactions = _run(make_config(tmp_path), client, tmp_path / "answer.pdf")
 
-        with patch("sortai.pipeline.extract_text", return_value="text"):
-            result = pipeline.run(tmp_path / "doc.pdf")
+        assert "other.pdf" in interactions[2]["prompt"]
+        assert "answer.pdf" not in interactions[2]["prompt"]
 
-        assert isinstance(result, tuple)
-        assert len(result) == 4
-        assert isinstance(result[0], Path)
-        assert isinstance(result[1], str)
-        assert isinstance(result[2], str)
-        assert isinstance(result[3], list)
-
-    def test_summary_passed_to_navigate_and_name(self, tmp_path: Path, load_prompt):
-        """The summary returned from stage 1 is used in stages 2 and 3."""
-        (tmp_path / "misc").mkdir()  # give navigate a folder so it calls the LLM
-        client = MagicMock()
-        template = "{{document_text}}{{summary}}{{current_folder}}{{folder_listing}}{{target_folder}}{{existing_files}}"
-        load_prompt.return_value = template
-        client.complete_structured.side_effect = [
-            _summarize_resp("UNIQUE_SUMMARY_VALUE"),
-            _navigate_resp("."),
-            _filename_resp("filename"),
-        ]
-        pipeline = Pipeline(make_config(tmp_path), client)
-
-        with patch("sortai.pipeline.extract_text", return_value="text"):
-            pipeline.run(tmp_path / "doc.pdf")
-
-        # The navigate call (2nd complete_structured) should receive the summary in its prompt
-        navigate_prompt = client.complete_structured.call_args_list[1][0][0]
-        assert "UNIQUE_SUMMARY_VALUE" in navigate_prompt
-
-        # The name_file call (3rd complete_structured) should too
-        name_prompt = client.complete_structured.call_args_list[2][0][0]
-        assert "UNIQUE_SUMMARY_VALUE" in name_prompt
-
-    def test_navigate_result_passed_to_choose_filename(self, tmp_path: Path, load_prompt):
-        """The folder returned from navigate_to_folder is the target for choose_filename."""
-        (tmp_path / "contracts").mkdir()
-        client = MagicMock()
-        template = "{{document_text}}{{summary}}{{current_folder}}{{folder_listing}}{{target_folder}}{{existing_files}}"
-        load_prompt.return_value = template
-        client.complete_structured.side_effect = [
-            _summarize_resp("summary"),
-            _navigate_resp("contracts"),
-            _filename_resp("doc"),
-        ]
-        pipeline = Pipeline(make_config(tmp_path), client)
-
-        with patch("sortai.pipeline.extract_text", return_value="text"):
-            target, *_ = pipeline.run(tmp_path / "doc.pdf")
-
-        assert target == tmp_path / "contracts"
-
-    def test_run_combines_all_stage_interactions(self, tmp_path: Path, load_prompt):
-        """run() returns concatenation of all stage interactions."""
-        (tmp_path / "misc").mkdir()
-        client = MagicMock()
-        load_prompt.return_value = "{{document_text}}{{summary}}{{current_folder}}{{folder_listing}}{{target_folder}}{{existing_files}}"
-        client.complete_structured.side_effect = [
-            _summarize_resp("summary"),
-            _navigate_resp("."),
-            _filename_resp("name"),
-        ]
-        pipeline = Pipeline(make_config(tmp_path), client)
-
-        with patch("sortai.pipeline.extract_text", return_value="text"):
-            _, _, _, interactions = pipeline.run(tmp_path / "doc.pdf")
-
-        stages = [ix["stage"] for ix in interactions]
-        assert "summarize" in stages
-        assert "navigate" in stages
-        assert "choose_filename" in stages
+    def test_no_decision_is_a_classification_error(self, tmp_path: Path):
+        client = _client(*[ChatTurn("no idea", [])] * 30)
+        with pytest.raises(ClassificationError):
+            _run(make_config(tmp_path), client, tmp_path / "x.pdf")
