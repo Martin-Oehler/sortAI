@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pdfplumber
 
+from sortai.archive_search import ArchiveSearch
 from sortai.folder_navigator import FolderInfo, list_children_with_info
 
 _MAX_LISTING_CHARS = 4000
@@ -68,6 +69,7 @@ class Vault:
         self._preview_count = subfolder_preview_count
         self._real_root = root.resolve()
         self._hidden = {p.resolve() for p in hidden}
+        self._index: ArchiveSearch | None = None
 
     # ------------------------------------------------------------------
     # Path handling
@@ -184,6 +186,21 @@ class Vault:
             "Sub-folders:", *(folders or ["(none)"]),
             "Files:", *(files or ["(none)"]),
         ])
+
+    def search(self, query: str) -> str:
+        matches = self._search_index().search(query)
+        if matches is None:
+            raise VaultError("No file contains any of these words. Try another number, name or word from the document.")
+        return f"Best matches for '{query}', one file per folder:\n{matches}"
+
+    def similar(self, text: str) -> str | None:
+        """Existing files that share unusual words with *text*, or None."""
+        return self._search_index().similar(text)
+
+    def _search_index(self) -> ArchiveSearch:
+        if self._index is None:
+            self._index = ArchiveSearch(self.root, lambda p: self._visible(p) and self._is_document(p))
+        return self._index
 
     def read_file(self, raw: str) -> str:
         """The beginning of a file, or of a few files if *raw* is a folder.

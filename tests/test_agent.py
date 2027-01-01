@@ -97,7 +97,7 @@ def test_broken_calls_are_not_replayed(vault: Vault, broken: ChatTurn):
 def test_has_to_decide_on_the_last_turn(vault: Vault):
     client = ScriptedClient(call("list_folder", path="bank"), call("list_folder", path="invoices"), file("invoices"))
     FilingAgent(client, vault, max_turns=3).run("PROMPT")
-    assert [len(r["tools"]) for r in client.requests] == [3, 3, 1]
+    assert [len(r["tools"]) for r in client.requests] == [4, 4, 1]
     assert [r["forced"] for r in client.requests] == [False, False, True]
 
 
@@ -156,3 +156,9 @@ def test_folder_with_subfolders_is_questioned_even_after_listing_it(vault: Vault
 def test_choice_of_a_parent_folder_can_be_confirmed(vault: Vault):
     client = ScriptedClient(file("bank"), file("bank"))
     assert FilingAgent(client, vault).run("PROMPT").folder == vault.root / "bank"
+
+
+def test_search_leads_to_the_folder(vault: Vault):
+    client = ScriptedClient(call("search", query="phone"), file("invoices"), file("invoices"))
+    FilingAgent(client, vault).run("PROMPT")
+    assert "- invoices/ → 2024_phone.txt" in client.requests[1]["messages"][-1]["content"]

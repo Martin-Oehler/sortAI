@@ -26,7 +26,7 @@ _MAX_REPEATS = 3
 _DROPPED = "[Result removed to save space. Call the tool again if you still need it.]"
 _DECIDE_NOW = "You have explored enough. Call file_document now with the best folder you have found."
 _USE_A_TOOL = (
-    "That was not a valid tool call. Call list_folder or read_file to look around, "
+    "That was not a valid tool call. Call search, list_folder or read_file to look around, "
     "or file_document to finish."
 )
 
@@ -63,6 +63,14 @@ _FILE_DOCUMENT = _tool(
     },
 )
 _TOOLS = [
+    _tool(
+        "search",
+        "Search the names and the text of all files in the archive. Shows the folders with the best matches.",
+        {
+            _ANALYSIS: _NEXT_STEP,
+            "query": "A contract, customer or registration number, a name or a few words, e.g. 'HR-2210'.",
+        },
+    ),
     _tool(
         "list_folder",
         "List the sub-folders and files of an archive folder.",
@@ -182,7 +190,7 @@ class FilingAgent:
         )
 
     def _explore(self, call: ToolCall) -> str:
-        path = call.arguments["path"]
+        path = call.arguments["query" if call.name == "search" else "path"]
         key = (call.name, path.strip().strip("/"))
         previous = next((m for m in self._messages if m.get("tool_call_id") == self._calls.get(key)), None)
         if key in self._calls:
@@ -190,6 +198,8 @@ class FilingAgent:
             if previous and previous["content"] != _DROPPED:
                 return "You already made this call, its result is above. Look somewhere else or call file_document."
         self._calls[key] = call.id
+        if call.name == "search":
+            return self.vault.search(path)
         if call.name == "read_file":
             return self.vault.read_file(path)
         listing = self.vault.list_folder(path)

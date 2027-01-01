@@ -109,6 +109,7 @@ DOCS4 = [
 ]
 def patch(client):
     import sortai.vault_tools as V
+    if "nosimilar" in sys.argv: V.Vault.similar = lambda self, text: None
     if "flat" in sys.argv: V.Vault.overview = lambda self: self.list_folder(".")
 def main():
     with tempfile.TemporaryDirectory(prefix="sortai-trial-") as tmp:
