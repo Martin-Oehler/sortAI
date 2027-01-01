@@ -162,3 +162,14 @@ def test_search_leads_to_the_folder(vault: Vault):
     client = ScriptedClient(call("search", query="phone"), file("invoices"), file("invoices"))
     FilingAgent(client, vault).run("PROMPT")
     assert "- invoices/ → 2024_phone.txt" in client.requests[1]["messages"][-1]["content"]
+
+
+def test_reading_a_folder_counts_as_seeing_it(vault: Vault):
+    client = ScriptedClient(call("read_file", path="invoices"), file("invoices"))
+    assert FilingAgent(client, vault).run("PROMPT").folder == vault.root / "invoices"
+
+
+def test_reading_one_file_does_not_count_as_seeing_its_folder(vault: Vault):
+    client = ScriptedClient(call("read_file", path="invoices/2024_phone.txt"), file("invoices"), file("invoices"))
+    FilingAgent(client, vault).run("PROMPT")
+    assert "Not filed yet." in client.requests[2]["messages"][-1]["content"]

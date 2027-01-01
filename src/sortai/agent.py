@@ -200,13 +200,14 @@ class FilingAgent:
         self._calls[key] = call.id
         if call.name == "search":
             return self.vault.search(path)
-        if call.name == "read_file":
-            return self.vault.read_file(path)
-        listing = self.vault.list_folder(path)
-        folder = self.vault.resolve_folder(path)
+        answer = self.vault.read_file(path) if call.name == "read_file" else self.vault.list_folder(path)
+        try:
+            folder = self.vault.resolve_folder(path)
+        except VaultError:
+            return answer  # read_file on a single file
         if not self.vault.has_subfolders(folder):
             self._shown.add(folder)
-        return listing
+        return answer
 
     def _look_first(self, folder: Path) -> str:
         """Answer the first attempt to file somewhere with what is in that folder.
